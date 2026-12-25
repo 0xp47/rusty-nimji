@@ -2,17 +2,19 @@ use nimji_core::config::{load_config, parse_env_file, strip_json_comments, valid
 use nimji_core::error::redact_error_body;
 use nimji_core::images::infer_mime_type;
 use nimji_core::parser::{
-    extract_response, is_signed_out_image_gen_refusal, sort_stable_google_image_urls,
+    extract_response, extract_stream_frame_deltas, is_signed_out_image_gen_refusal,
+    sort_stable_google_image_urls,
 };
 use nimji_core::protocol::headers::{
-    chrome_major_from_full_version, filter_google_dot_com_cookies, merge_cookie_header,
+    build_stream_headers_for_mode, chrome_major_from_full_version, filter_google_dot_com_cookies,
+    merge_cookie_header,
 };
 use nimji_core::protocol::payload::{
     build_batchexecute_body, build_batchexecute_url, build_stream_generate_url,
     build_stream_payload,
 };
-use nimji_core::protocol::stream::parse_stream_chunks;
-use nimji_core::{ConversationState, ImageAttachment, SessionManager};
+use nimji_core::protocol::stream::{IncrementalStreamParser, parse_stream_chunks};
+use nimji_core::{ConversationState, ImageAttachment, ModelMode, SessionManager};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -148,7 +150,70 @@ fn protocol_url_payload_and_stream_chunks() {
     assert_eq!(parsed[0], json!(["chunk1"]));
     assert_eq!(parsed[1], json!(["chunk2"]));
 
+    // ModelMode header routing: Fast omits Thinking override and enforces gzip for low-TTFT streaming
+    let fast_headers = build_stream_headers_for_mode(&cfg, ModelMode::Fast);
+    assert_eq!(
+        fast_headers
+            .get("accept-encoding")
+            .and_then(|v| v.to_str().ok()),
+        Some("gzip")
+    );
+    assert!(!fast_headers.contains_key("x-goog-ext-525001261-jspb"));
+
+    let thinking_headers = build_stream_headers_for_mode(&cfg, ModelMode::Thinking);
+    assert_eq!(
+        thinking_headers
+            .get("accept-encoding")
+            .and_then(|v| v.to_str().ok()),
+        Some("gzip")
+    );
+    assert!(thinking_headers.contains_key("x-goog-ext-525001261-jspb"));
+
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn incremental_stream_parser_handles_split_utf8_and_fast_frame_deltas() {
+    let mut payload_meta = vec![Value::Null; 10];
+    payload_meta[1] = json!(["c_meta1", "r_meta1"]);
+    payload_meta[2] = json!(["Metadata banner that must not stream as answer"]);
+
+    let mut payload_reply = vec![Value::Null; 10];
+    payload_reply[1] = json!(["c_meta1", "r_meta1"]);
+    let mut choice = vec![Value::Null; 38];
+    choice[0] = json!("rc_stream1");
+    choice[1] = json!(["Hello — fast 🚀"]);
+    choice[37] = json!([["Checking speed…"]]);
+    payload_reply[4] = json!([Value::Array(choice)]);
+
+    let f_meta = wrb_frame(&Value::Array(payload_meta)).to_string();
+    let f_reply = wrb_frame(&Value::Array(payload_reply)).to_string();
+    let full = format!(
+        ")]}}'\n\n{}\n{}\n{}\n{}",
+        f_meta.len(),
+        f_meta,
+        f_reply.len(),
+        f_reply
+    );
+    let raw_bytes = full.as_bytes();
+
+    // Feed 5 bytes at a time to intentionally split multi-byte UTF-8 sequences across chunks
+    let mut parser = IncrementalStreamParser::new();
+    let mut frames = Vec::new();
+    for piece in raw_bytes.chunks(5) {
+        frames.extend(parser.push(piece));
+    }
+    frames.extend(parser.finish());
+
+    assert_eq!(frames.len(), 2);
+
+    // Metadata-only frame yields no thought/text deltas (preventing stream pollution)
+    assert_eq!(extract_stream_frame_deltas(&frames[0]), (None, None));
+
+    // Canonical choice frame yields exact UTF-8 thought and text without corruption
+    let (thought, text) = extract_stream_frame_deltas(&frames[1]);
+    assert_eq!(thought.as_deref(), Some("Checking speed…"));
+    assert_eq!(text.as_deref(), Some("Hello — fast 🚀"));
 }
 
 #[test]

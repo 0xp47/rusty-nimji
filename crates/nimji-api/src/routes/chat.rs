@@ -3,15 +3,18 @@ use crate::state::AppState;
 use crate::telemetry::TelemetryStore;
 use axum::Json;
 use axum::extract::{Path, State};
+use axum::http::{HeaderName, HeaderValue, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
 use base64::Engine;
-use futures_util::Stream;
 use nimji_core::{
-    ConversationState, GenerateOptions, GroundingSource, ImageAttachment, StreamDelta, StreamMeta,
+    ConversationState, GenerateOptions, GroundingSource, ImageAttachment, ModelMode, StreamDelta,
+    StreamMeta,
 };
 use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::UnboundedReceiverStream;
@@ -37,6 +40,9 @@ pub struct ChatRequest {
     pub prompt: String,
     #[serde(default)]
     pub session_id: Option<String>,
+    /// Model speed tier: `"fast"` (default, lowest TTFT) or `"thinking"` (deeper reasoning).
+    #[serde(default)]
+    pub model: ModelMode,
     #[serde(default = "default_true")]
     pub include_images: bool,
     #[serde(default)]
@@ -145,6 +151,7 @@ pub async fn chat(
     let prev_conv = state.sessions.get(&session_id).await;
 
     let mut opts = GenerateOptions::new(prompt);
+    opts.model = req.model;
     opts.include_images = req.include_images;
     opts.save_images = false;
     opts.image_attachment = attachment;
@@ -169,6 +176,7 @@ pub async fn chat(
 /// `POST /api/v1/chat/stream` — Real-time Server-Sent Events (SSE) streaming chat.
 ///
 /// Emits:
+/// - `event: ready`   with `{"session_id": "...", "model": "..."}` immediately to flush proxies
 /// - `event: thought` with `{"delta": "..."}` while Gemini is reasoning
 /// - `event: token`   with `{"delta": "..."}` for reply tokens
 /// - `event: done`    with full [`ChatResponse`] JSON
@@ -176,7 +184,7 @@ pub async fn chat(
 pub async fn chat_stream(
     State(state): State<AppState>,
     Json(req): Json<ChatRequest>,
-) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
+) -> Result<Response, ApiError> {
     let prompt = req.prompt.trim().to_string();
     if prompt.is_empty() {
         return Err(ApiError::bad_request("Field 'prompt' must not be empty"));
@@ -196,6 +204,14 @@ pub async fn chat_stream(
     let (sse_tx, sse_rx) = mpsc::unbounded_channel::<Event>();
     let (delta_tx, mut delta_rx) = mpsc::unbounded_channel::<StreamDelta>();
 
+    // Flush SSE response headers immediately through reverse proxies / CDNs before upstream starts.
+    let ready_payload = serde_json::json!({
+        "session_id": session_id,
+        "model": req.model,
+    })
+    .to_string();
+    let _ = sse_tx.send(Event::default().event("ready").data(ready_payload));
+
     let sse_tx_deltas = sse_tx.clone();
     tokio::spawn(async move {
         while let Some(delta) = delta_rx.recv().await {
@@ -213,11 +229,13 @@ pub async fn chat_stream(
         }
     });
 
+    let model = req.model;
     let include_images = req.include_images;
     let state_clone = state.clone();
     tokio::spawn(async move {
         let _active_guard = ActiveStreamGuard::new(Arc::clone(&state_clone.telemetry));
         let mut opts = GenerateOptions::new(prompt);
+        opts.model = model;
         opts.include_images = include_images;
         opts.save_images = false;
         opts.image_attachment = attachment;
@@ -264,8 +282,19 @@ pub async fn chat_stream(
         }
     });
 
-    let stream = UnboundedReceiverStream::new(sse_rx).map(Ok);
-    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+    let stream = UnboundedReceiverStream::new(sse_rx).map(Ok::<Event, Infallible>);
+    let mut response = Sse::new(stream)
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(5)))
+        .into_response();
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-cache, no-transform"),
+    );
+    response.headers_mut().insert(
+        HeaderName::from_static("x-accel-buffering"),
+        HeaderValue::from_static("no"),
+    );
+    Ok(response)
 }
 
 /// `GET /api/v1/sessions/{id}` — Inspect stored conversation handles for a session.

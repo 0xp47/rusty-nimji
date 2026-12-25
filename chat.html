@@ -562,6 +562,51 @@
         text-decoration: underline;
       }
 
+      .md-body .cite-ref {
+        font-family: var(--font-mono);
+        font-size: 10.5px;
+        font-weight: 600;
+        text-decoration: none;
+        padding: 0 2px;
+        color: var(--accent);
+      }
+
+      .md-body .cite-ref:hover {
+        text-decoration: underline;
+      }
+
+      .stream-status {
+        color: var(--ink-muted);
+        font-size: 13.5px;
+      }
+
+      .model-tabs {
+        display: inline-flex;
+        background: var(--bg);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 2px;
+        gap: 2px;
+      }
+
+      .model-btn {
+        border: none;
+        background: transparent;
+        color: var(--ink-secondary);
+        font-family: inherit;
+        font-size: 12px;
+        font-weight: 600;
+        padding: 5px 9px;
+        border-radius: 6px;
+        cursor: pointer;
+      }
+
+      .model-btn.active {
+        background: var(--surface);
+        color: var(--ink);
+        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+      }
+
       .md-body code.inline-code {
         font-family: var(--font-mono);
         font-size: 12.5px;
@@ -1105,6 +1150,10 @@
                   <button type="button" class="mode-btn" data-mode="generate">Generate Image</button>
                   <button type="button" class="mode-btn" data-mode="search">Image Search</button>
                 </div>
+                <div class="model-tabs" id="modelTabs" role="tablist" title="Gemini speed vs deeper reasoning">
+                  <button type="button" class="model-btn active" data-model="fast">Fast</button>
+                  <button type="button" class="model-btn" data-model="thinking">Thinking</button>
+                </div>
                 <button type="button" class="attach-btn" id="attachBtn">+ Image</button>
                 <input type="file" id="fileInput" accept="image/*" class="hidden" />
               </div>
@@ -1198,7 +1247,8 @@
         let conversations = loadConversations();
         let activeConvId = conversations[0]?.id || createConversation().id;
         let currentMode = "chat";
-        let pendingFile = null; // { file, previewUrl }
+        let currentModel = localStorage.getItem("nimji_workspace_model_v1") === "thinking" ? "thinking" : "fast";
+        let pendingFile = null; // { file, previewUrl, metaText }
         let activeController = null;
 
         function loadSettings() {
@@ -1269,8 +1319,8 @@
             .replace(/"/g, "&quot;");
         }
 
-        function renderMarkdown(md) {
-          if (!md) return "";
+        function renderMarkdown(md, sources = []) {
+          if (!md) return document.createElement("div");
           const codeBlocks = [];
           let text = String(md).replace(/```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
             const idx = codeBlocks.length;
@@ -1294,8 +1344,24 @@
             }
           };
 
+          const formatCitations = (s) =>
+            s.replace(/\s*\[cite:\s*([0-9,\s]+)\]/gi, (_, list) => {
+              const nums = list
+                .split(",")
+                .map((n) => Number(n.trim()))
+                .filter((n) => Number.isInteger(n) && n >= 1);
+              const links = nums
+                .map((n) => {
+                  const src = Array.isArray(sources) ? sources[n - 1] : null;
+                  if (!src?.url) return "";
+                  return `<sup><a class="cite-ref" href="${escapeHtml(src.url)}" target="_blank" rel="noopener" title="${escapeHtml(src.title || src.url)}">[${n}]</a></sup>`;
+                })
+                .filter(Boolean);
+              return links.join("");
+            });
+
           const formatInline = (s) =>
-            s
+            formatCitations(s)
               .replace(/`([^`]+)`/g, '<code class="inline-code">$1</code>')
               .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
               .replace(/\*([^*]+)\*/g, "<em>$1</em>")
@@ -1462,9 +1528,12 @@
             if (msg.isError) {
               mdWrap.textContent = msg.text;
             } else if (msg.text) {
-              mdWrap.appendChild(renderMarkdown(msg.text));
+              mdWrap.appendChild(renderMarkdown(msg.text, msg.sources));
             } else if (msg.streaming) {
-              mdWrap.textContent = msg.statusText || "Thinking...";
+              const st = document.createElement("span");
+              st.className = "stream-status";
+              st.textContent = msg.statusText || "Thinking...";
+              mdWrap.appendChild(st);
             }
             bubble.appendChild(mdWrap);
 
@@ -1539,9 +1608,65 @@
           return row;
         }
 
-        function scrollToBottom() {
+        function isNearBottom() {
           const wrap = $("messagesWrap");
-          wrap.scrollTop = wrap.scrollHeight;
+          return wrap.scrollHeight - wrap.scrollTop - wrap.clientHeight < 120;
+        }
+
+        function scrollToBottom(force = false) {
+          const wrap = $("messagesWrap");
+          if (force || isNearBottom()) {
+            wrap.scrollTop = wrap.scrollHeight;
+          }
+        }
+
+        function updateStreamingNode(row, msg) {
+          if (!row) return;
+          const bubble = row.querySelector(".bubble");
+          if (!bubble) return;
+
+          const stick = isNearBottom();
+
+          if (msg.thought) {
+            let details = bubble.querySelector(".thought-box");
+            if (!details) {
+              details = document.createElement("details");
+              details.className = "thought-box";
+              details.open = !msg.text;
+              const sum = document.createElement("summary");
+              sum.innerHTML = `<span class="thought-label">Reasoning...</span><span>▾</span>`;
+              const tc = document.createElement("div");
+              tc.className = "thought-content";
+              details.appendChild(sum);
+              details.appendChild(tc);
+              bubble.prepend(details);
+            }
+            const label = details.querySelector(".thought-label");
+            if (label) {
+              label.textContent = msg.streaming && !msg.text ? "Reasoning..." : "Reasoning";
+            }
+            const tc = details.querySelector(".thought-content");
+            if (tc && tc.textContent !== msg.thought) {
+              tc.textContent = msg.thought;
+            }
+          }
+
+          const mdWrap = bubble.querySelector(".md-body");
+          if (mdWrap) {
+            mdWrap.innerHTML = "";
+            if (msg.isError) {
+              mdWrap.textContent = msg.text;
+            } else if (msg.text) {
+              mdWrap.appendChild(renderMarkdown(msg.text, msg.sources));
+            } else {
+              const st = document.createElement("span");
+              st.className = "stream-status";
+              st.textContent = msg.statusText || "Thinking...";
+              mdWrap.appendChild(st);
+            }
+          }
+
+          if (stick) scrollToBottom(true);
         }
 
         function setMode(mode) {
@@ -1552,16 +1677,83 @@
           $("modeIndicator").textContent = MODE_META[currentMode].endpoint;
           $("promptInput").placeholder = MODE_META[currentMode].placeholder;
           $("attachBtn").classList.toggle("hidden", currentMode !== "chat");
+          $("modelTabs").classList.toggle("hidden", currentMode !== "chat");
         }
 
-        function setAttachment(file) {
-          if (!file || !file.type.startsWith("image/")) return;
+        function setModel(model) {
+          currentModel = model === "thinking" ? "thinking" : "fast";
+          localStorage.setItem("nimji_workspace_model_v1", currentModel);
+          $("modelTabs")
+            .querySelectorAll(".model-btn")
+            .forEach((b) => b.classList.toggle("active", b.dataset.model === currentModel));
+        }
+
+        async function optimizeImageForUpload(file) {
+          const skipTypes = new Set(["image/gif", "image/svg+xml"]);
+          if (skipTypes.has(file.type)) {
+            return { file, note: `${(file.size / 1024).toFixed(1)} KB · ${file.type}` };
+          }
+
+          const MAX_DIM = 1280;
+          const MAX_BYTES = 350 * 1024;
+          const imgUrl = URL.createObjectURL(file);
+          try {
+            const img = await new Promise((resolve, reject) => {
+              const el = new Image();
+              el.onload = () => resolve(el);
+              el.onerror = reject;
+              el.src = imgUrl;
+            });
+
+            const needsResize = img.naturalWidth > MAX_DIM || img.naturalHeight > MAX_DIM;
+            const needsCompress = file.size > MAX_BYTES;
+            if (!needsResize && !needsCompress) {
+              return { file, note: `${(file.size / 1024).toFixed(1)} KB · ${file.type}` };
+            }
+
+            const scale = Math.min(1, MAX_DIM / Math.max(img.naturalWidth, img.naturalHeight));
+            const w = Math.max(1, Math.round(img.naturalWidth * scale));
+            const h = Math.max(1, Math.round(img.naturalHeight * scale));
+            const canvas = document.createElement("canvas");
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext("2d");
+            if (!ctx) {
+              return { file, note: `${(file.size / 1024).toFixed(1)} KB · ${file.type}` };
+            }
+            ctx.fillStyle = "#ffffff";
+            ctx.fillRect(0, 0, w, h);
+            ctx.drawImage(img, 0, 0, w, h);
+
+            const blob = await new Promise((resolve) =>
+              canvas.toBlob(resolve, "image/jpeg", 0.85),
+            );
+            if (!blob || blob.size >= file.size) {
+              return { file, note: `${(file.size / 1024).toFixed(1)} KB · ${file.type}` };
+            }
+
+            const baseName = (file.name || "image").replace(/\.[^.]+$/, "");
+            const optimized = new File([blob], `${baseName}.jpg`, { type: "image/jpeg" });
+            return {
+              file: optimized,
+              note: `${(optimized.size / 1024).toFixed(0)} KB · optimized from ${(file.size / 1024).toFixed(0)} KB`,
+            };
+          } catch {
+            return { file, note: `${(file.size / 1024).toFixed(1)} KB · ${file.type}` };
+          } finally {
+            URL.revokeObjectURL(imgUrl);
+          }
+        }
+
+        async function setAttachment(rawFile) {
+          if (!rawFile || !rawFile.type.startsWith("image/")) return;
+          const { file, note } = await optimizeImageForUpload(rawFile);
           if (pendingFile?.previewUrl) URL.revokeObjectURL(pendingFile.previewUrl);
           const previewUrl = URL.createObjectURL(file);
-          pendingFile = { file, previewUrl };
+          pendingFile = { file, previewUrl, metaText: note };
           $("attThumb").src = previewUrl;
-          $("attName").textContent = file.name || "pasted-image.png";
-          $("attMeta").textContent = `${(file.size / 1024).toFixed(1)} KB · ${file.type}`;
+          $("attName").textContent = file.name || "pasted-image.jpg";
+          $("attMeta").textContent = note;
           $("attachmentBar").classList.remove("hidden");
           setMode("chat");
         }
@@ -1691,13 +1883,25 @@
           $("promptInput").value = "";
           autoResizeTextarea();
           renderMessages();
+          const activeBotRow = $("messagesInner").lastElementChild;
+
+          let rafPending = false;
+          const scheduleBotPatch = () => {
+            if (rafPending) return;
+            rafPending = true;
+            requestAnimationFrame(() => {
+              rafPending = false;
+              updateStreamingNode(activeBotRow, botMsg);
+            });
+          };
 
           activeController = new AbortController();
           setBusy(true);
 
           const started = performance.now();
+          let firstTokenMs = null;
           const timerId = window.setInterval(() => {
-            if (!botMsg.streaming) return;
+            if (!botMsg.streaming || botMsg.text) return;
             const secs = ((performance.now() - started) / 1000).toFixed(1);
             botMsg.statusText =
               currentMode === "generate"
@@ -1706,9 +1910,11 @@
                   ? `Searching images… ${secs}s`
                   : botMsg.thought
                     ? `Reasoning… ${secs}s`
-                    : `Thinking… ${secs}s`;
-            if (!botMsg.text) renderMessages();
-          }, 400);
+                    : currentModel === "fast"
+                      ? `Responding… ${secs}s`
+                      : `Thinking… ${secs}s`;
+            scheduleBotPatch();
+          }, 250);
 
           try {
             if (currentMode === "generate") {
@@ -1743,7 +1949,7 @@
               let imageAttachment = null;
               if (pendingFile) {
                 botMsg.statusText = "Uploading image...";
-                renderMessages();
+                scheduleBotPatch();
                 imageAttachment = await uploadPendingImage(activeController.signal);
                 clearAttachment();
               }
@@ -1754,6 +1960,7 @@
                 body: JSON.stringify({
                   session_id: conv.id,
                   prompt: prompt || "Describe this image.",
+                  model: currentModel,
                   include_images: false,
                   image_attachment: imageAttachment,
                 }),
@@ -1780,12 +1987,18 @@
                 if (!ev || dataParts.length === 0) return;
                 const payload = JSON.parse(dataParts.join("\n"));
 
-                if (ev === "thought") {
+                if (ev === "ready") {
+                  if (!botMsg.text && !botMsg.thought) {
+                    botMsg.statusText = currentModel === "fast" ? "Responding…" : "Thinking…";
+                    scheduleBotPatch();
+                  }
+                } else if (ev === "thought") {
                   botMsg.thought += payload.delta || "";
-                  renderMessages();
+                  scheduleBotPatch();
                 } else if (ev === "token") {
+                  if (firstTokenMs === null) firstTokenMs = performance.now() - started;
                   botMsg.text += payload.delta || "";
-                  renderMessages();
+                  scheduleBotPatch();
                 } else if (ev === "done") {
                   if (!botMsg.text && payload.text) botMsg.text = payload.text;
                   if (!botMsg.thought && payload.thought) botMsg.thought = payload.thought;
@@ -1811,7 +2024,14 @@
               }
             }
 
-            botMsg.elapsedLabel = `${((performance.now() - started) / 1000).toFixed(1)}s`;
+            const totalSec = ((performance.now() - started) / 1000).toFixed(1);
+            if (currentMode === "chat") {
+              const ttftPart =
+                firstTokenMs !== null ? `TTFT ${(firstTokenMs / 1000).toFixed(1)}s · ` : "";
+              botMsg.elapsedLabel = `${ttftPart}${totalSec}s · ${currentModel}`;
+            } else {
+              botMsg.elapsedLabel = `${totalSec}s`;
+            }
           } catch (err) {
             if (err?.name === "AbortError") {
               botMsg.text = botMsg.text || "(Stopped)";
@@ -1888,9 +2108,14 @@
             if (btn) setMode(btn.dataset.mode);
           });
 
+          $("modelTabs").addEventListener("click", (e) => {
+            const btn = e.target.closest(".model-btn");
+            if (btn) setModel(btn.dataset.model);
+          });
+
           $("attachBtn").addEventListener("click", () => $("fileInput").click());
           $("fileInput").addEventListener("change", (e) => {
-            if (e.target.files?.[0]) setAttachment(e.target.files[0]);
+            if (e.target.files?.[0]) void setAttachment(e.target.files[0]);
           });
           $("removeAttBtn").addEventListener("click", clearAttachment);
 
@@ -1905,7 +2130,7 @@
             const item = [...(e.clipboardData?.items || [])].find((i) => i.type.startsWith("image/"));
             if (item) {
               const f = item.getAsFile();
-              if (f) setAttachment(f);
+              if (f) void setAttachment(f);
             }
           });
 
@@ -1919,7 +2144,7 @@
             e.preventDefault();
             stage.classList.remove("drag-over");
             const f = e.dataTransfer?.files?.[0];
-            if (f) setAttachment(f);
+            if (f) void setAttachment(f);
           });
 
           $("sendBtn").addEventListener("click", () => void sendMessage());
@@ -1973,6 +2198,7 @@
         function init() {
           renderSidebar();
           renderMessages();
+          setModel(currentModel);
           setMode("chat");
           setupEvents();
           void checkConnection();

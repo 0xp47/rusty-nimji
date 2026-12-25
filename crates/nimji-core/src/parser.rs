@@ -534,6 +534,38 @@ fn extract_structured_choice(payload: &Value) -> Option<StructuredChoice> {
     })
 }
 
+/// Fast-path extractor for a single live `StreamGenerate` frame.
+///
+/// Reads only the canonical `rc_*` structured choice text and reasoning trace without
+/// walking the entire payload for heuristics, images, or grounding URLs, preventing
+/// metadata-frame noise from leaking into incremental SSE token streams.
+pub fn extract_stream_frame_deltas(frame: &Value) -> (Option<String>, Option<String>) {
+    let mut thought = None;
+    let mut text = None;
+
+    for entry in decode_wrb_frame(frame) {
+        let Some(arr) = entry.as_array() else {
+            continue;
+        };
+        let Some(payload_str) = arr.get(2).and_then(Value::as_str) else {
+            continue;
+        };
+        let Ok(payload) = serde_json::from_str::<Value>(payload_str) else {
+            continue;
+        };
+        if let Some(structured) = extract_structured_choice(&payload) {
+            if let Some(th) = structured.thought {
+                thought = Some(th);
+            }
+            if let Some(t) = structured.text {
+                text = Some(t);
+            }
+        }
+    }
+
+    (thought, text)
+}
+
 /// Extracts canonical assistant text, optional reasoning traces, image CDN URLs,
 /// web grounding citations, and conversation IDs from parsed `StreamGenerate` chunks.
 pub fn extract_response(chunks: &[Value], raw_stream_text: Option<&str>) -> ExtractedPayload {

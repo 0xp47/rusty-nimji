@@ -27,6 +27,6 @@ pub use protocol::headers::{filter_google_dot_com_cookies, merge_cookie_header};
 pub use session::SessionManager;
 pub use types::{
     CandidateScore, ConversationState, EndpointsConfig, ExtractedPayload, GenerateOptions,
-    GenerateResult, GroundingSource, ImageAttachment, KeepaliveBatchexecuteConfig, NimjiAuth,
-    NimjiConfig, RequestContext, RuntimeOptions, SessionAuthStatus, StreamMeta,
+    GenerateResult, GroundingSource, ImageAttachment, KeepaliveBatchexecuteConfig, ModelMode,
+    NimjiAuth, NimjiConfig, RequestContext, RuntimeOptions, SessionAuthStatus, StreamMeta,
 };

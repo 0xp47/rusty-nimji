@@ -4,7 +4,9 @@ use crate::state::AppState;
 use axum::Json;
 use axum::extract::{Multipart, State};
 use base64::Engine;
-use nimji_core::{GenerateOptions, GroundingSource, ImageAttachment, StreamMeta, infer_mime_type};
+use nimji_core::{
+    GenerateOptions, GroundingSource, ImageAttachment, ModelMode, StreamMeta, infer_mime_type,
+};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use uuid::Uuid;
@@ -190,6 +192,7 @@ pub async fn generate_image(
         "{} {prompt}",
         state.server_config.image_gen_prompt_prefix
     ));
+    opts.model = ModelMode::Thinking;
     opts.include_images = true;
     opts.save_images = true;
     opts.image_output_dir = Some(output_dir);

@@ -203,6 +203,7 @@ Request body:
 {
   "prompt": "Explain Rust borrowing in two sentences.",
   "session_id": "user-42",
+  "model": "fast",
   "include_images": true,
   "image_attachment": null,
   "image_base64": null,
@@ -210,6 +211,7 @@ Request body:
   "image_mime_type": null
 }
 ```
+- `model` (optional): `"fast"` (default, lowest time-to-first-token) or `"thinking"` (deeper reasoning traces).
 - If `session_id` is omitted, a new UUID session ID is generated and returned.
 - Pass either `image_attachment` (from `/api/v1/images/upload`) **or** inline `image_base64` (raw base64 or `data:image/png;base64,...`) for multimodal vision queries.
 
@@ -240,10 +242,13 @@ Response:
 ```
 
 #### `POST /api/v1/chat/stream`
-Accepts the exact same JSON body as `POST /api/v1/chat` and responds with `Content-Type: text/event-stream`.
+Accepts the exact same JSON body as `POST /api/v1/chat` and responds with `Content-Type: text/event-stream`, `Cache-Control: no-cache, no-transform`, and `X-Accel-Buffering: no` so reverse proxies/CDNs flush tokens immediately.
 
 Events emitted:
 ```text
+event: ready
+data: {"session_id":"user-42","model":"fast"}
+
 event: thought
 data: {"delta":"Reasoning step..."}
 

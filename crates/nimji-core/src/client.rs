@@ -3,11 +3,14 @@ use crate::config::{random_req_id, validate_config};
 use crate::error::{NimjiError, Result, redact_error_body};
 use crate::images::{download_images, upgrade_gg_dl_urls, upload_image_bytes, upload_image_file};
 use crate::parser::{
-    extract_response, is_signed_out_image_gen_refusal, sort_stable_google_image_urls,
+    extract_response, extract_stream_frame_deltas, is_signed_out_image_gen_refusal,
+    sort_stable_google_image_urls,
 };
-use crate::protocol::headers::{build_stream_headers, extract_set_cookies, merge_cookie_header};
+use crate::protocol::headers::{
+    build_stream_headers_for_mode, extract_set_cookies, merge_cookie_header,
+};
 use crate::protocol::payload::{build_stream_generate_url, build_stream_payload};
-use crate::protocol::stream::parse_stream_chunks;
+use crate::protocol::stream::{IncrementalStreamParser, parse_stream_chunks};
 use crate::types::{
     ConversationState, GenerateOptions, GenerateResult, ImageAttachment, NimjiAuth, NimjiConfig,
     SessionAuthStatus, StreamMeta,
@@ -61,6 +64,7 @@ impl NimjiClient {
 
     fn build(config: NimjiConfig) -> Result<Self> {
         let http = reqwest::Client::builder()
+            .tcp_nodelay(true)
             .pool_idle_timeout(Duration::from_millis(config.runtime.pool_idle_timeout_ms))
             .pool_max_idle_per_host(config.runtime.pool_max_idle_per_host)
             .tcp_keepalive(Duration::from_millis(config.runtime.tcp_keepalive_ms))
@@ -68,6 +72,7 @@ impl NimjiClient {
             .build()?;
 
         let no_redirect_http = reqwest::Client::builder()
+            .tcp_nodelay(true)
             .redirect(reqwest::redirect::Policy::none())
             .pool_idle_timeout(Duration::from_millis(
                 config.runtime.image_pool_idle_timeout_ms,
@@ -278,7 +283,7 @@ impl NimjiClient {
         });
 
         let url = build_stream_generate_url(&req_cfg);
-        let headers = build_stream_headers(&req_cfg);
+        let headers = build_stream_headers_for_mode(&req_cfg, options.model);
         let body = build_stream_payload(
             &req_cfg,
             &options.prompt,
@@ -317,10 +322,36 @@ impl NimjiClient {
         self.merge_incoming_cookies(&set_cookies).await;
 
         let mut raw_bytes: Vec<u8> = Vec::new();
-        let mut accumulated_utf8 = String::new();
+        let mut inc_parser = IncrementalStreamParser::new();
+        let mut streamed_chunks: Vec<serde_json::Value> = Vec::new();
         let mut emitted_text = String::new();
         let mut emitted_thought = String::new();
         let mut stream = res.bytes_stream();
+
+        let emit_from_chunks = |chunks: &[serde_json::Value],
+                                tx: &mpsc::UnboundedSender<StreamDelta>,
+                                emitted_thought: &mut String,
+                                emitted_text: &mut String| {
+            for frame in chunks {
+                let (partial_thought, partial_text) = extract_stream_frame_deltas(frame);
+                if let Some(partial_thought) = partial_thought
+                    && partial_thought.len() > emitted_thought.len()
+                    && partial_thought.starts_with(emitted_thought.as_str())
+                {
+                    let delta = partial_thought[emitted_thought.len()..].to_string();
+                    *emitted_thought = partial_thought;
+                    let _ = tx.send(StreamDelta::Thought(delta));
+                }
+                if let Some(partial_text) = partial_text
+                    && partial_text.len() > emitted_text.len()
+                    && partial_text.starts_with(emitted_text.as_str())
+                {
+                    let delta = partial_text[emitted_text.len()..].to_string();
+                    *emitted_text = partial_text;
+                    let _ = tx.send(StreamDelta::Token(delta));
+                }
+            }
+        };
 
         loop {
             let elapsed = started.elapsed();
@@ -337,34 +368,32 @@ impl NimjiClient {
             match tokio::time::timeout(wait, stream.next()).await {
                 Ok(Some(Ok(chunk))) => {
                     raw_bytes.extend_from_slice(&chunk);
-                    if let Some(ref tx) = delta_tx {
-                        accumulated_utf8.push_str(&String::from_utf8_lossy(&chunk));
-                        let stream_chunks = parse_stream_chunks(&accumulated_utf8);
-                        if !stream_chunks.is_empty() {
-                            let partial = extract_response(&stream_chunks, None);
-                            if let Some(partial_thought) = partial.thought
-                                && partial_thought.len() > emitted_thought.len()
-                                && partial_thought.starts_with(&emitted_thought)
-                            {
-                                let delta = partial_thought[emitted_thought.len()..].to_string();
-                                emitted_thought = partial_thought;
-                                let _ = tx.send(StreamDelta::Thought(delta));
-                            }
-                            if let Some(partial_text) = partial.text
-                                && partial_text.len() > emitted_text.len()
-                                && partial_text.starts_with(&emitted_text)
-                            {
-                                let delta = partial_text[emitted_text.len()..].to_string();
-                                emitted_text = partial_text;
-                                let _ = tx.send(StreamDelta::Token(delta));
-                            }
+                    let new_chunks = inc_parser.push(&chunk);
+                    if !new_chunks.is_empty() {
+                        if let Some(ref tx) = delta_tx {
+                            emit_from_chunks(
+                                &new_chunks,
+                                tx,
+                                &mut emitted_thought,
+                                &mut emitted_text,
+                            );
                         }
+                        streamed_chunks.extend(new_chunks);
                     }
                 }
                 Ok(Some(Err(err))) => {
                     return Err(NimjiError::Transport(err));
                 }
-                Ok(None) => break,
+                Ok(None) => {
+                    let tail = inc_parser.finish();
+                    if !tail.is_empty() {
+                        if let Some(ref tx) = delta_tx {
+                            emit_from_chunks(&tail, tx, &mut emitted_thought, &mut emitted_text);
+                        }
+                        streamed_chunks.extend(tail);
+                    }
+                    break;
+                }
                 Err(_) => {
                     debug!(
                         "Stream idle timeout ({:?}), finalizing partial response",
@@ -383,7 +412,11 @@ impl NimjiClient {
             });
         }
 
-        let chunks = parse_stream_chunks(&raw);
+        let chunks = if streamed_chunks.is_empty() {
+            parse_stream_chunks(&raw)
+        } else {
+            streamed_chunks
+        };
         let extracted = extract_response(&chunks, Some(&raw));
 
         // If Gemini refused image generation due to stale cookies, attempt one session refresh & retry.
@@ -407,9 +440,15 @@ impl NimjiClient {
         }
 
         let fresh_cfg = self.snapshot_config().await;
-        let upgraded_urls =
-            upgrade_gg_dl_urls(&self.no_redirect_http, &fresh_cfg, &extracted.image_urls).await;
-        let resolved_urls = sort_stable_google_image_urls(&upgraded_urls);
+        let resolved_urls = if (options.include_images || options.save_images)
+            && !extracted.image_urls.is_empty()
+        {
+            let upgraded_urls =
+                upgrade_gg_dl_urls(&self.no_redirect_http, &fresh_cfg, &extracted.image_urls).await;
+            sort_stable_google_image_urls(&upgraded_urls)
+        } else {
+            Vec::new()
+        };
 
         let next_conversation = if extracted.conversation.conversation_id.is_some() {
             extracted.conversation

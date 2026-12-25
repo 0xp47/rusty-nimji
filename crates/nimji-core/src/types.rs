@@ -161,10 +161,22 @@ pub struct ImageAttachment {
     pub file_name: String,
 }
 
+/// Model routing speed tier for Gemini Web `StreamGenerate`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ModelMode {
+    /// Fastest default Gemini Web model (omits the heavy Thinking/Pro model override header).
+    #[default]
+    Fast,
+    /// Deeper reasoning / thinking model using the configured `session_fingerprint` header.
+    Thinking,
+}
+
 /// Options for a single `generate()` call.
 #[derive(Debug, Clone)]
 pub struct GenerateOptions {
     pub prompt: String,
+    pub model: ModelMode,
     pub include_images: bool,
     pub save_images: bool,
     pub image_output_dir: Option<PathBuf>,
@@ -175,6 +187,7 @@ impl GenerateOptions {
     pub fn new(prompt: impl Into<String>) -> Self {
         Self {
             prompt: prompt.into(),
+            model: ModelMode::Fast,
             include_images: true,
             save_images: false,
             image_output_dir: None,

@@ -1,5 +1,5 @@
 use crate::defaults;
-use crate::types::NimjiConfig;
+use crate::types::{ModelMode, NimjiConfig};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
@@ -98,22 +98,29 @@ fn build_base_headers(config: &NimjiConfig) -> HeaderMap {
 }
 
 /// Headers for `StreamGenerate` POST requests.
-pub fn build_stream_headers(config: &NimjiConfig) -> HeaderMap {
+///
+/// Explicitly requests `gzip` (avoiding Brotli block buffering for lower streaming TTFT) and
+/// only attaches the Thinking/Pro `x-goog-ext-525001261-jspb` model override when `ModelMode::Thinking`
+/// is selected.
+pub fn build_stream_headers_for_mode(config: &NimjiConfig, mode: ModelMode) -> HeaderMap {
     let mut map = build_base_headers(config);
+    insert_header(&mut map, "accept-encoding", "gzip");
     insert_header(
         &mut map,
         "content-type",
         "application/x-www-form-urlencoded;charset=UTF-8",
     );
     insert_header(&mut map, "sec-fetch-site", "same-origin");
-    insert_header(
-        &mut map,
-        "x-goog-ext-525001261-jspb",
-        &format!(
-            r#"[1,null,null,null,"{}",null,null,0,[4],null,null,1,null,null,{}]"#,
-            config.context.session_fingerprint, config.context.ext_525001261_tail
-        ),
-    );
+    if mode == ModelMode::Thinking {
+        insert_header(
+            &mut map,
+            "x-goog-ext-525001261-jspb",
+            &format!(
+                r#"[1,null,null,null,"{}",null,null,0,[4],null,null,1,null,null,{}]"#,
+                config.context.session_fingerprint, config.context.ext_525001261_tail
+            ),
+        );
+    }
     insert_header(
         &mut map,
         "x-goog-ext-525005358-jspb",
@@ -123,6 +130,11 @@ pub fn build_stream_headers(config: &NimjiConfig) -> HeaderMap {
     insert_header(&mut map, "x-goog-ext-73010990-jspb", "[0]");
     insert_header(&mut map, "x-same-domain", "1");
     map
+}
+
+/// Backward-compatible wrapper defaulting to [`ModelMode::Thinking`] header set.
+pub fn build_stream_headers(config: &NimjiConfig) -> HeaderMap {
+    build_stream_headers_for_mode(config, ModelMode::Thinking)
 }
 
 /// Headers for `/batchexecute` keepalive POST requests.

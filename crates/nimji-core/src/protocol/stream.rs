@@ -33,3 +33,60 @@ pub fn parse_stream_chunks(raw: &str) -> Vec<Value> {
 
     results
 }
+
+/// `O(N)` incremental parser for Gemini `StreamGenerate` chunks.
+///
+/// Buffers raw bytes until newline boundaries so multi-byte UTF-8 sequences split across TCP
+/// packets are never corrupted, and parses each completed JSON frame exactly once via
+/// `serde_json::from_slice`.
+#[derive(Debug, Default)]
+pub struct IncrementalStreamParser {
+    pending: Vec<u8>,
+}
+
+impl IncrementalStreamParser {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Feeds raw stream bytes and returns only newly completed JSON chunks.
+    pub fn push(&mut self, bytes: &[u8]) -> Vec<Value> {
+        self.pending.extend_from_slice(bytes);
+        let mut newly_parsed = Vec::new();
+        let mut consumed = 0usize;
+
+        while let Some(rel_nl) = self.pending[consumed..].iter().position(|&b| b == b'\n') {
+            let line = self.pending[consumed..consumed + rel_nl].trim_ascii();
+            if let Some(val) = try_parse_frame_line(line) {
+                newly_parsed.push(val);
+            }
+            consumed += rel_nl + 1;
+        }
+
+        if consumed > 0 {
+            self.pending.drain(..consumed);
+        }
+
+        newly_parsed
+    }
+
+    /// Flushes any trailing unterminated frame at end-of-stream.
+    pub fn finish(&mut self) -> Vec<Value> {
+        let out = try_parse_frame_line(self.pending.trim_ascii())
+            .into_iter()
+            .collect();
+        self.pending.clear();
+        out
+    }
+}
+
+fn try_parse_frame_line(line: &[u8]) -> Option<Value> {
+    if line.is_empty() || line == b")]}'" || line.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    if line.starts_with(b"[") || line.starts_with(b"{") {
+        serde_json::from_slice::<Value>(line).ok()
+    } else {
+        None
+    }
+}
