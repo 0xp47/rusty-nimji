@@ -1,0 +1,345 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Rusty Nimji API | Operations Console</title>
+    <link rel="icon" type="image/png" href="/assets/logo.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/assets/dashboard.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand">
+          <img class="brand-logo" src="/assets/logo.png" alt="Rusty Nimji" width="34" height="34" />
+          <div class="brand-copy">
+            <div class="brand-row">
+              <span class="brand-name" id="brandName">Rusty Nimji API</span>
+              <span class="env-pill" id="envPill">LOCAL</span>
+            </div>
+            <p class="brand-sub">Gemini Web Gateway &amp; Operations Console</p>
+          </div>
+        </div>
+
+        <nav class="top-nav" role="tablist" aria-label="Console views">
+          <button
+            class="nav-tab active"
+            type="button"
+            role="tab"
+            aria-selected="true"
+            data-view="overview"
+          >
+            Overview &amp; Status
+          </button>
+          <button
+            class="nav-tab"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            data-view="probe"
+          >
+            Health Probe
+          </button>
+          <button
+            class="nav-tab"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            data-view="telemetry"
+          >
+            Telemetry Data
+          </button>
+        </nav>
+      </div>
+    </header>
+
+    <main class="container">
+      <!-- OVERVIEW & STATUS VIEW -->
+      <div id="view-overview">
+        <section class="status-banner operational" id="statusBanner">
+          <div class="status-banner-top">
+            <div class="status-heading-row">
+              <h1>System Status</h1>
+              <span class="status-pill operational" id="overallPill">
+                <span class="status-dot" aria-hidden="true"></span>
+                <span id="overallLabel">Connecting...</span>
+              </span>
+            </div>
+            <div class="meta-line" id="runtimeMeta">
+              <span class="mono-meta" id="metaVersion">v1.0.0</span>
+              <span class="mono-meta" id="metaRust">Rust Edition 2024</span>
+              <span class="mono-meta" id="metaHost">detecting host...</span>
+              <span class="mono-meta" id="metaPid">PID —</span>
+              <span class="mono-meta" id="metaBind">127.0.0.1:8787</span>
+            </div>
+          </div>
+
+          <div class="status-controls">
+            <div class="range-group" role="group" aria-label="Timeline window">
+              <span class="range-caption" id="rangeCaption">Last 1 Hour (1 min / bar)</span>
+              <div class="segmented" id="windowSegmented">
+                <button type="button" class="seg-btn active" data-window="1H">1H</button>
+                <button type="button" class="seg-btn" data-window="24H">24H</button>
+                <button type="button" class="seg-btn" data-window="7D">7D</button>
+                <button type="button" class="seg-btn" data-window="30D">30D</button>
+              </div>
+            </div>
+
+            <div class="probe-actions">
+              <span class="last-updated" id="lastUpdated">Updating...</span>
+              <button type="button" class="btn-primary" id="refreshProbeBtn">Refresh Probe</button>
+            </div>
+          </div>
+        </section>
+
+        <nav class="section-nav" aria-label="Jump to section">
+          <a class="sec-link active" href="#section-kpis">Live KPIs (8)</a>
+          <a class="sec-link" href="#section-subsystems">Subsystems &amp; Uptime (7)</a>
+          <a class="sec-link" href="#section-bridge">Gemini &amp; Extension</a>
+          <a class="sec-link" href="#section-tester">API Route Catalog &amp; Live Tester</a>
+          <a class="sec-link" href="#section-endpoints">Active Endpoints</a>
+          <a class="sec-link" href="#section-events">Event Stream</a>
+        </nav>
+
+        <!-- 8 LIVE KPI CARDS -->
+        <section id="section-kpis" class="block">
+          <div class="kpi-grid">
+            <article class="kpi-card">
+              <div class="kpi-head">
+                <span class="kpi-title">Server Uptime</span>
+                <span class="kpi-state ok" id="kpiUptimeState">Running</span>
+              </div>
+              <div class="kpi-value tabular" id="kpiUptime">0s</div>
+              <div class="kpi-foot" id="kpiBootTime">Booted —</div>
+            </article>
+
+            <article class="kpi-card">
+              <div class="kpi-head">
+                <span class="kpi-title">HTTP Traffic</span>
+                <span class="kpi-state ok" id="kpiSuccessRate">100% ok</span>
+              </div>
+              <div class="kpi-value tabular" id="kpiRequests">0</div>
+              <div class="kpi-foot tabular" id="kpiTrafficBreakdown">0/m · 2xx: 0 · 4xx: 0 · 5xx: 0</div>
+            </article>
+
+            <article class="kpi-card">
+              <div class="kpi-head">
+                <span class="kpi-title">Gateway Latency</span>
+                <span class="kpi-state neutral" id="kpiP50Tag">P50 0 ms</span>
+              </div>
+              <div class="kpi-value tabular" id="kpiLatency">0 ms</div>
+              <div class="kpi-foot tabular" id="kpiLatencyPercentiles">P95: 0 ms · P99: 0 ms</div>
+            </article>
+
+            <article class="kpi-card">
+              <div class="kpi-head">
+                <span class="kpi-title">Process Memory</span>
+                <span class="kpi-state neutral" id="kpiMemNote">Rustls native</span>
+              </div>
+              <div class="kpi-value tabular" id="kpiMemory">0.0 MB RSS</div>
+              <div class="mem-meter" aria-hidden="true">
+                <div class="mem-fill" id="kpiMemBar" style="width: 6%"></div>
+              </div>
+              <div class="kpi-foot tabular" id="kpiMemVirtual">Virtual: 0.0 MB</div>
+            </article>
+
+            <article class="kpi-card">
+              <div class="kpi-head">
+                <span class="kpi-title">Gemini Session</span>
+                <span class="kpi-state neutral" id="kpiAuthBadge">Checking</span>
+              </div>
+              <div class="kpi-value" id="kpiAuthValue">—</div>
+              <div class="kpi-foot mono-foot" id="kpiAuthFoot">Probing gemini.google.com/app</div>
+            </article>
+
+            <article class="kpi-card">
+              <div class="kpi-head">
+                <span class="kpi-title">Extension Bridge</span>
+                <span class="kpi-state neutral" id="kpiExtBadge">Standby</span>
+              </div>
+              <div class="kpi-value" id="kpiExtValue">Standby</div>
+              <div class="kpi-foot" id="kpiExtFoot">Waiting for extension handshake</div>
+            </article>
+
+            <article class="kpi-card">
+              <div class="kpi-head">
+                <span class="kpi-title">Active Sessions</span>
+                <span class="kpi-state neutral" id="kpiSessionMode">Disk</span>
+              </div>
+              <div class="kpi-value tabular" id="kpiSessions">0</div>
+              <div class="kpi-foot tabular" id="kpiStreamsFoot">0 active SSE streams</div>
+            </article>
+
+            <article class="kpi-card">
+              <div class="kpi-head">
+                <span class="kpi-title">Media Pipeline</span>
+                <span class="kpi-state neutral" id="kpiMediaTag">/images/*</span>
+              </div>
+              <div class="kpi-value tabular" id="kpiMediaCount">0 files</div>
+              <div class="kpi-foot tabular" id="kpiMediaFoot">0 gen · 0 search · 0.00 MB</div>
+            </article>
+          </div>
+        </section>
+
+        <!-- CORE SUBSYSTEMS & UPTIME TIMELINES -->
+        <section id="section-subsystems" class="block">
+          <div class="section-head">
+            <h2>Core Subsystems &amp; Uptime Timelines</h2>
+            <span class="section-hint">Hover any bar to inspect interval checks, latency &amp; error counts</span>
+          </div>
+          <div class="subsystems-list" id="subsystemsList"></div>
+        </section>
+
+        <!-- GEMINI GATEWAY & EXTENSION BRIDGE DETAILS -->
+        <section id="section-bridge" class="block">
+          <div class="section-head">
+            <h2>Gemini Web Gateway &amp; Extension Bridge</h2>
+            <span class="section-hint">Upstream session health, keepalive rotation, and server security posture</span>
+          </div>
+          <div class="two-col">
+            <article class="panel-card">
+              <div class="panel-head">
+                <h3>Gemini Upstream &amp; Keepalive</h3>
+                <button type="button" class="btn-secondary btn-sm" id="refreshAuthBtn">
+                  Rotate &amp; Refresh Auth
+                </button>
+              </div>
+              <dl class="kv-list" id="geminiKvList"></dl>
+            </article>
+
+            <article class="panel-card">
+              <div class="panel-head">
+                <h3>Extension Bridge &amp; Security</h3>
+                <span class="mono-meta" id="bridgeEndpointTag">/api/v1/extension/*</span>
+              </div>
+              <dl class="kv-list" id="bridgeKvList"></dl>
+            </article>
+          </div>
+        </section>
+
+        <!-- API ROUTE CATALOG & LIVE TESTER -->
+        <section id="section-tester" class="block">
+          <div class="section-head">
+            <h2>API Route Catalog &amp; Live Tester</h2>
+            <span class="section-hint">Execute real REST or SSE requests directly against this running instance</span>
+          </div>
+          <div class="tester-shell">
+            <div class="route-list" id="routeCatalog"></div>
+            <div class="tester-pane">
+              <div class="tester-bar">
+                <span class="method-tag GET" id="testerMethod">GET</span>
+                <input type="text" class="tester-path" id="testerPath" value="/health" aria-label="Request path" />
+                <button type="button" class="btn-primary" id="testerSendBtn">Send Request</button>
+              </div>
+              <div class="tester-auth-row">
+                <label class="inline-label" for="testerApiKey">API Key (optional)</label>
+                <input
+                  type="password"
+                  id="testerApiKey"
+                  class="tester-key-input"
+                  placeholder="Sent as Authorization: Bearer <key> on /api/v1/*"
+                  autocomplete="off"
+                />
+              </div>
+              <div class="tester-body-wrap" id="testerBodyWrap">
+                <label class="field-caption" for="testerBody">JSON Request Body</label>
+                <textarea id="testerBody" class="code-input" spellcheck="false" rows="5"></textarea>
+              </div>
+              <div class="tester-result-head">
+                <span class="field-caption">Response</span>
+                <span class="mono-meta" id="testerMeta">Ready</span>
+              </div>
+              <pre class="code-output" id="testerOutput">Select an endpoint on the left and click Send Request.</pre>
+            </div>
+          </div>
+        </section>
+
+        <!-- ACTIVE ENDPOINTS TABLE -->
+        <section id="section-endpoints" class="block">
+          <div class="section-head">
+            <h2>Active Endpoints</h2>
+            <span class="section-hint">Live traffic distribution recorded since server boot</span>
+          </div>
+          <div class="table-card">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Method</th>
+                  <th>Route</th>
+                  <th class="num">Hits</th>
+                  <th class="num">2xx/3xx</th>
+                  <th class="num">Errors</th>
+                  <th class="num">Avg Latency</th>
+                  <th class="num">Last Status</th>
+                  <th class="num">Last Seen</th>
+                </tr>
+              </thead>
+              <tbody id="endpointsBody">
+                <tr>
+                  <td colspan="8" class="empty-cell">No requests recorded yet.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- LIVE EVENT STREAM -->
+        <section id="section-events" class="block">
+          <div class="section-head">
+            <h2>Event Stream</h2>
+            <div class="segmented" id="eventFilterSegmented" role="group" aria-label="Filter events">
+              <button type="button" class="seg-btn active" data-cat="all">All</button>
+              <button type="button" class="seg-btn" data-cat="http">HTTP</button>
+              <button type="button" class="seg-btn" data-cat="auth">Auth</button>
+              <button type="button" class="seg-btn" data-cat="extension">Extension</button>
+              <button type="button" class="seg-btn" data-cat="keepalive">Keepalive</button>
+            </div>
+          </div>
+          <div class="events-card" id="eventsList"></div>
+        </section>
+      </div>
+
+      <!-- HEALTH PROBE VIEW -->
+      <div id="view-probe" class="hidden">
+        <section class="panel-card">
+          <div class="panel-head">
+            <div>
+              <h2>Live Health &amp; Upstream Probe</h2>
+              <p class="panel-sub">Executes live HTTP checks against /health, /telemetry/probe, and /api/v1/extension/status</p>
+            </div>
+            <button type="button" class="btn-primary" id="runHealthProbeBtn">Run Live Probe</button>
+          </div>
+          <div class="probe-grid" id="probeResultsGrid"></div>
+          <pre class="code-output" id="probeRawJson">Click Run Live Probe to inspect live JSON payloads.</pre>
+        </section>
+      </div>
+
+      <!-- TELEMETRY JSON VIEW -->
+      <div id="view-telemetry" class="hidden">
+        <section class="panel-card">
+          <div class="panel-head">
+            <div>
+              <h2>Raw Telemetry Snapshot</h2>
+              <p class="panel-sub">Direct output from GET /telemetry (all secrets and credentials excluded)</p>
+            </div>
+            <div class="probe-actions">
+              <button type="button" class="btn-secondary" id="copyTelemetryBtn">Copy JSON</button>
+              <button type="button" class="btn-primary" id="downloadTelemetryBtn">Download JSON</button>
+            </div>
+          </div>
+          <pre class="code-output tall" id="rawTelemetryJson">Loading telemetry...</pre>
+        </section>
+      </div>
+    </main>
+
+    <div class="bar-tooltip hidden" id="barTooltip" role="tooltip"></div>
+
+    <script src="/assets/dashboard.js" defer></script>
+  </body>
+</html>

@@ -87,6 +87,9 @@ JSON responses use `{ "ok": true, "data": ... }` on success and `{ "ok": false, 
 
 | Method | Path | Purpose |
 | --- | --- | --- |
+| `GET` | `/` | Built-in Operations & Observability Console (live KPIs, subsystem timelines, route tester, event stream) |
+| `GET` | `/telemetry` | Live JSON telemetry snapshot (uptime, RSS memory, latency percentiles, subsystems, routes, events; no secrets) |
+| `POST` | `/telemetry/probe` | Trigger an immediate live Gemini auth + system probe and return fresh telemetry |
 | `GET` | `/health` | Health check (public) |
 | `GET` | `/api/v1/extension/status` | Server settings (`allow_env_sync`, `api_key_required`), extension status & auth state (`?probe=false` skips upstream check) |
 | `POST` | `/api/v1/extension/connect` | Extension handshake / connection test |

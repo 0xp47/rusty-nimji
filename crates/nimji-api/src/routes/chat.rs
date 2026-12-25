@@ -193,17 +193,20 @@ pub async fn chat_stream(
 
     let include_images = req.include_images;
     let state_clone = state.clone();
+    state_clone.telemetry.inc_active_streams();
     tokio::spawn(async move {
         let mut opts = GenerateOptions::new(prompt);
         opts.include_images = include_images;
         opts.save_images = false;
         opts.image_attachment = attachment;
 
-        match state_clone
+        let res = state_clone
             .client
             .generate(opts, Some(prev_conv), Some(tok_tx))
-            .await
-        {
+            .await;
+        state_clone.telemetry.dec_active_streams();
+
+        match res {
             Ok(result) => {
                 let _ = state_clone
                     .sessions

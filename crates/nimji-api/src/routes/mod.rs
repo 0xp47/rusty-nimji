@@ -1,9 +1,10 @@
 pub mod chat;
+pub mod dashboard;
 pub mod extension;
 pub mod health;
 pub mod images;
 
-use crate::middleware::api_key_auth;
+use crate::middleware::{api_key_auth, telemetry_middleware};
 use crate::state::AppState;
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
@@ -14,7 +15,8 @@ use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::ServeDir;
 use tower_http::trace::TraceLayer;
 
-/// Builds the complete Axum router with CORS, request tracing, optional API-key auth,
+/// Builds the complete Axum router with built-in operations dashboard (`/`),
+/// live telemetry (`/telemetry`), CORS, request tracing, optional API-key auth,
 /// static image serving (`/images/*`), and all `/api/v1/*` JSON/SSE routes.
 pub fn build_router(state: AppState) -> Router {
     let cors = build_cors_layer(&state.server_config.cors_origins);
@@ -26,6 +28,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/extension/status", get(extension::extension_status))
         .route("/extension/connect", post(extension::extension_connect))
         .route("/extension/sync", post(extension::extension_sync))
+        .route("/telemetry", get(dashboard::telemetry_snapshot))
+        .route("/telemetry/probe", post(dashboard::telemetry_probe))
         .route("/chat", post(chat::chat))
         .route("/chat/stream", post(chat::chat_stream))
         .route("/sessions/{id}", get(chat::get_session))
@@ -38,9 +42,19 @@ pub fn build_router(state: AppState) -> Router {
 
     let max_body_bytes = state.server_config.max_upload_bytes();
     Router::new()
+        .route("/", get(dashboard::index))
+        .route("/assets/dashboard.css", get(dashboard::stylesheet))
+        .route("/assets/dashboard.js", get(dashboard::script))
+        .route("/assets/logo.png", get(dashboard::logo))
+        .route("/telemetry", get(dashboard::telemetry_snapshot))
+        .route("/telemetry/probe", post(dashboard::telemetry_probe))
         .route("/health", get(health::health))
         .nest("/api/v1", api_v1)
         .nest_service("/images", ServeDir::new(&state.server_config.image_dir))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            telemetry_middleware,
+        ))
         .layer(DefaultBodyLimit::max(max_body_bytes))
         .layer(cors)
         .layer(TraceLayer::new_for_http())

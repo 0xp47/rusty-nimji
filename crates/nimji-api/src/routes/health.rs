@@ -43,14 +43,24 @@ pub async fn health(State(state): State<AppState>) -> Json<ApiOk<HealthResponse>
 
 /// `GET /api/v1/auth/status` — checks whether Gemini session cookies are signed in.
 pub async fn auth_status(State(state): State<AppState>) -> Json<ApiOk<SessionAuthStatus>> {
+    let started = std::time::Instant::now();
     let status = state.client.check_session().await;
+    state
+        .telemetry
+        .record_auth_probe(status.clone(), started.elapsed().as_secs_f64() * 1000.0)
+        .await;
     ApiOk::new(status)
 }
 
 /// `POST /api/v1/auth/refresh` — runs `RotateCookies` + probes `gemini.google.com/app`
 /// and refreshes in-memory session tokens when signed in.
 pub async fn auth_refresh(State(state): State<AppState>) -> Json<ApiOk<SessionAuthStatus>> {
+    let started = std::time::Instant::now();
     let status = state.client.refresh_session().await;
+    state
+        .telemetry
+        .record_auth_probe(status.clone(), started.elapsed().as_secs_f64() * 1000.0)
+        .await;
     ApiOk::new(status)
 }
 
@@ -82,10 +92,18 @@ pub async fn auth_sync(
         f_sid: f_sid.clone(),
     };
 
+    let started = std::time::Instant::now();
     let auth_status = state
         .client
         .update_credentials(auth, bl_param.clone())
         .await?;
+    state
+        .telemetry
+        .record_auth_probe(
+            auth_status.clone(),
+            started.elapsed().as_secs_f64() * 1000.0,
+        )
+        .await;
 
     let mut persisted_to_env = false;
     if req.persist_env && state.server_config.allow_env_sync {

@@ -1,4 +1,5 @@
 use crate::config::ServerConfig;
+use crate::telemetry::TelemetryStore;
 use nimji_core::{NimjiClient, SessionManager};
 use serde::Serialize;
 use std::sync::Arc;
@@ -29,6 +30,7 @@ pub struct AppState {
     pub sessions: Arc<SessionManager>,
     pub server_config: Arc<ServerConfig>,
     pub extension: Arc<RwLock<ExtensionConnectionInfo>>,
+    pub telemetry: Arc<TelemetryStore>,
 }
 
 impl AppState {

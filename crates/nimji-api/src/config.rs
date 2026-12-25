@@ -2,6 +2,7 @@ use nimji_core::config::collect_merged_env;
 use std::path::{Path, PathBuf};
 
 pub const DEFAULT_SERVICE_NAME: &str = "rusty-nimji";
+pub const DEFAULT_ENVIRONMENT: &str = "LOCAL";
 pub const DEFAULT_HOST: &str = "127.0.0.1";
 pub const DEFAULT_PORT: u16 = 8787;
 pub const DEFAULT_CORS_ORIGINS: &str = "*";
@@ -14,6 +15,7 @@ pub const DEFAULT_IMAGE_SEARCH_PROMPT_PREFIX: &str = "Search Google for images o
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
     pub service_name: String,
+    pub environment: String,
     pub host: String,
     pub port: u16,
     pub api_key: Option<String>,
@@ -42,6 +44,12 @@ impl ServerConfig {
 
         let service_name = pick_str("SERVICE_NAME", DEFAULT_SERVICE_NAME);
         let host = pick_str("HOST", DEFAULT_HOST);
+        let default_env = if host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost") {
+            DEFAULT_ENVIRONMENT
+        } else {
+            "PRODUCTION"
+        };
+        let environment = pick_str("NIMJI_ENV", default_env).to_ascii_uppercase();
 
         let port = env
             .get("PORT")
@@ -105,6 +113,7 @@ impl ServerConfig {
 
         Self {
             service_name,
+            environment,
             host,
             port,
             api_key,

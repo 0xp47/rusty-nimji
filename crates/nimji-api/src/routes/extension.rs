@@ -231,10 +231,18 @@ pub async fn extension_sync(
         f_sid: f_sid.clone(),
     };
 
+    let started = std::time::Instant::now();
     let auth_status = state
         .client
         .update_credentials(auth, bl_param.clone())
         .await?;
+    state
+        .telemetry
+        .record_auth_probe(
+            auth_status.clone(),
+            started.elapsed().as_secs_f64() * 1000.0,
+        )
+        .await;
 
     let mut persisted_to_env = false;
     if req.persist_env && state.server_config.allow_env_sync {
@@ -270,6 +278,19 @@ pub async fn extension_sync(
         ext.last_sync_at_ms = Some(now);
         ext.clone()
     };
+
+    state
+        .telemetry
+        .push_event(
+            if auth_status.signed_in { "ok" } else { "warn" },
+            "extension",
+            format!(
+                "Extension synced credentials (signed_in={}, persisted_env={})",
+                auth_status.signed_in, persisted_to_env
+            ),
+            Some(started.elapsed().as_secs_f64() * 1000.0),
+        )
+        .await;
 
     Ok(ApiOk::new(ExtensionSyncResponse {
         updated_in_memory: true,

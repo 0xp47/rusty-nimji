@@ -1,9 +1,10 @@
 use nimji_api::config::ServerConfig;
 use nimji_api::routes::build_router;
 use nimji_api::state::{AppState, ExtensionConnectionInfo};
+use nimji_api::telemetry::TelemetryStore;
 use nimji_core::{NimjiClient, SessionManager, load_config};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 use tokio::sync::RwLock;
 use tracing::{error, info, warn};
@@ -43,13 +44,49 @@ async fn main() {
         None => SessionManager::in_memory(),
     });
 
+    let telemetry = Arc::new(TelemetryStore::new());
+    let state = AppState {
+        client: client.clone(),
+        sessions,
+        server_config: Arc::clone(&server_config),
+        extension: Arc::new(RwLock::new(ExtensionConnectionInfo::default())),
+        telemetry: Arc::clone(&telemetry),
+    };
+
+    telemetry
+        .push_event(
+            "info",
+            "system",
+            format!(
+                "Server starting on {} (v{}, Rust Edition 2024)",
+                server_config.bind_addr(),
+                env!("CARGO_PKG_VERSION")
+            ),
+            None,
+        )
+        .await;
+
     // Startup auth verification (non-fatal so the server can receive credentials from the extension)
     if !client.has_credentials().await {
         warn!(
             "No Gemini credentials in .env yet — connect the Rusty Nimji browser extension (POST /api/v1/extension/sync) or populate .env"
         );
+        telemetry
+            .push_event(
+                "warn",
+                "auth",
+                "Awaiting Gemini credentials via .env or browser extension sync",
+                None,
+            )
+            .await;
     } else {
+        let probe_start = Instant::now();
         let auth_status = client.check_session().await;
+        let probe_ms = probe_start.elapsed().as_secs_f64() * 1000.0;
+        telemetry
+            .record_auth_probe(auth_status.clone(), probe_ms)
+            .await;
+
         if auth_status.signed_in {
             info!(
                 bl = auth_status.bl_param.as_deref().unwrap_or("unknown"),
@@ -63,23 +100,57 @@ async fn main() {
         }
     }
 
+    // Record initial timeline bucket across all subsystems
+    telemetry.record_heartbeat(&state).await;
+
+    // 60-second background heartbeat sampler so uptime timelines stay populated continuously
+    let hb_state = state.clone();
+    let _heartbeat_handle = tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(60));
+        ticker.tick().await;
+        loop {
+            ticker.tick().await;
+            hb_state.telemetry.record_heartbeat(&hb_state).await;
+        }
+    });
+
+    // Background keepalive loop with telemetry tracking
     let _keepalive_handle = if server_config.keepalive_enabled {
         info!(
             interval_minutes = server_config.keepalive_interval_minutes,
             "Starting background keepalive (RotateCookies + batchexecute)"
         );
-        Some(client.spawn_keepalive(Duration::from_secs(
-            server_config.keepalive_interval_minutes * 60,
-        )))
+        let ka_client = client.clone();
+        let ka_telemetry = Arc::clone(&telemetry);
+        let interval = Duration::from_secs(server_config.keepalive_interval_minutes * 60);
+        Some(tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(interval);
+            ticker.tick().await;
+            loop {
+                ticker.tick().await;
+                let t0 = Instant::now();
+                match ka_client.keepalive_once().await {
+                    Ok(()) => {
+                        ka_telemetry
+                            .record_keepalive(true, t0.elapsed().as_secs_f64() * 1000.0, None)
+                            .await;
+                    }
+                    Err(err) => {
+                        let msg = err.to_string();
+                        warn!(error = %msg, "Background keepalive cycle failed");
+                        ka_telemetry
+                            .record_keepalive(
+                                false,
+                                t0.elapsed().as_secs_f64() * 1000.0,
+                                Some(&msg),
+                            )
+                            .await;
+                    }
+                }
+            }
+        }))
     } else {
         None
-    };
-
-    let state = AppState {
-        client,
-        sessions,
-        server_config: Arc::clone(&server_config),
-        extension: Arc::new(RwLock::new(ExtensionConnectionInfo::default())),
     };
 
     let app = build_router(state);
@@ -95,6 +166,7 @@ async fn main() {
 
     info!(
         addr = %addr,
+        dashboard = format!("http://{addr}/"),
         api_key_protected = server_config.api_key.is_some(),
         image_dir = %server_config.image_dir.display(),
         "rusty-nimji API server listening"

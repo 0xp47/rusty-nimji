@@ -4,6 +4,7 @@ use axum::extract::{Request, State};
 use axum::http::header::AUTHORIZATION;
 use axum::middleware::Next;
 use axum::response::Response;
+use std::time::Instant;
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
@@ -49,4 +50,35 @@ pub async fn api_key_auth(
     }
 
     Ok(next.run(req).await)
+}
+
+/// Records real-time HTTP request traffic, latency percentiles, per-route metrics,
+/// and live event stream entries (excluding static dashboard asset fetches and silent polls).
+pub async fn telemetry_middleware(
+    State(state): State<AppState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let method = req.method().as_str().to_string();
+    let path = req.uri().path().to_string();
+    let is_silent_poll = req
+        .uri()
+        .query()
+        .is_some_and(|q| q.split('&').any(|kv| kv == "poll=1"));
+
+    let skip = path.starts_with("/assets/") || (path == "/telemetry" && is_silent_poll);
+
+    let started = Instant::now();
+    let response = next.run(req).await;
+
+    if !skip {
+        let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let status = response.status().as_u16();
+        state
+            .telemetry
+            .record_http_request(&method, &path, status, elapsed_ms)
+            .await;
+    }
+
+    response
 }

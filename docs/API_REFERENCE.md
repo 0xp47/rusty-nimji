@@ -50,7 +50,16 @@ Base URL (default): `http://127.0.0.1:8787`
 
 ## Endpoints
 
-### 1. Health & Auth
+### 1. Operations Console, Telemetry & Health
+
+#### `GET /`
+Serves the built-in **Rusty Nimji Operations Console** (embedded HTML/CSS/JS inside the single binary) with real-time KPIs, 7 subsystem uptime timelines, live REST/SSE API tester, active endpoint table, and live event stream.
+
+#### `GET /telemetry` (and `GET /api/v1/telemetry`)
+Returns a live JSON telemetry snapshot (`system`, `traffic`, `memory`, `storage`, `auth`, `extension`, `subsystems`, `endpoints`, `events`). Never includes raw `COOKIES`, `AT_TOKEN`, `F_SID`, or `API_KEY` values.
+
+#### `POST /telemetry/probe` (and `POST /api/v1/telemetry/probe`)
+Triggers an immediate live probe of `gemini.google.com/app` and local storage, appends a fresh sample to the subsystem timelines, and returns the updated telemetry snapshot.
 
 #### `GET /health`
 ```json

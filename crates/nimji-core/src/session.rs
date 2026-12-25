@@ -72,6 +72,28 @@ impl SessionManager {
         self.persist_dir.as_deref()
     }
 
+    /// Returns the number of active sessions tracked in memory or on disk.
+    pub async fn count(&self) -> usize {
+        let mem_count = self.sessions.read().await.len();
+        let Some(ref dir) = self.persist_dir else {
+            return mem_count;
+        };
+        let mut disk_count = 0usize;
+        if let Ok(mut entries) = tokio::fs::read_dir(dir).await {
+            while let Ok(Some(entry)) = entries.next_entry().await {
+                if entry
+                    .path()
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+                {
+                    disk_count += 1;
+                }
+            }
+        }
+        mem_count.max(disk_count)
+    }
+
     /// Loads conversation state for `session_id` (memory cache first, then disk if configured).
     pub async fn get(&self, session_id: &str) -> ConversationState {
         if let Some(state) = self.sessions.read().await.get(session_id).cloned() {

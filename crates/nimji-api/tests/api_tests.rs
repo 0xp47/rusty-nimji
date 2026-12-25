@@ -4,6 +4,7 @@ use nimji_api::config::ServerConfig;
 use nimji_api::routes::build_router;
 use nimji_api::routes::extension::upsert_env_credentials;
 use nimji_api::state::{AppState, ExtensionConnectionInfo};
+use nimji_api::telemetry::TelemetryStore;
 use nimji_core::config::load_config;
 use nimji_core::{NimjiClient, SessionManager};
 use serde_json::{Value, json};
@@ -39,6 +40,7 @@ fn test_app_with_options(
         sessions: Arc::new(SessionManager::in_memory()),
         server_config: Arc::new(ServerConfig {
             service_name: "rusty-nimji".into(),
+            environment: "LOCAL".into(),
             host: "127.0.0.1".into(),
             port: 8787,
             api_key,
@@ -54,6 +56,7 @@ fn test_app_with_options(
             image_search_prompt_prefix: "Search Google for images of:".into(),
         }),
         extension: Arc::new(RwLock::new(ExtensionConnectionInfo::default())),
+        telemetry: Arc::new(TelemetryStore::new()),
     };
     (build_router(state), tmp)
 }
@@ -270,4 +273,39 @@ async fn upsert_env_credentials_preserves_existing_server_settings() {
     assert!(updated.contains("F_SID='-999'"));
     assert!(updated.contains("BL_PARAM='bl_v2'"));
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn operations_dashboard_and_telemetry_endpoints_serve_cleanly() {
+    let app = test_app(Some("dash-secret".into()));
+
+    // GET / returns HTML dashboard
+    let html_res = app
+        .clone()
+        .oneshot(Request::get("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(html_res.status(), StatusCode::OK);
+    let html_bytes = axum::body::to_bytes(html_res.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let html = String::from_utf8_lossy(&html_bytes);
+    assert!(html.contains("Rusty Nimji"));
+    assert!(html.contains("/assets/dashboard.js"));
+
+    // GET /telemetry returns real structured metrics without leaking secrets
+    let tel_res = app
+        .clone()
+        .oneshot(Request::get("/telemetry").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(tel_res.status(), StatusCode::OK);
+    let tel_json = body_json(tel_res).await;
+    assert_eq!(tel_json["ok"], true);
+    assert_eq!(tel_json["data"]["system"]["service"], "rusty-nimji");
+    assert_eq!(tel_json["data"]["system"]["rust_edition"], "2024");
+    assert_eq!(tel_json["data"]["subsystems"].as_array().unwrap().len(), 7);
+    let raw_tel = tel_json.to_string();
+    assert!(!raw_tel.contains("dash-secret"));
+    assert!(!raw_tel.contains("SID=s"));
 }
