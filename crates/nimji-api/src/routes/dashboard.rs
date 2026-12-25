@@ -9,6 +9,7 @@ use axum::response::IntoResponse;
 const DASHBOARD_HTML: &str = include_str!("../../assets/dashboard.html");
 const DASHBOARD_CSS: &str = include_str!("../../assets/dashboard.css");
 const DASHBOARD_JS: &str = include_str!("../../assets/dashboard.js");
+const CHAT_HTML: &str = include_str!("../../../../chat.html");
 const LOGO_PNG: &[u8] = include_bytes!("../../../../extension/assets/icon48.png");
 
 /// `GET /` — Serves the built-in Rusty Nimji Operations & Observability Console.
@@ -19,6 +20,17 @@ pub async fn index() -> impl IntoResponse {
             (CACHE_CONTROL, "no-cache"),
         ],
         DASHBOARD_HTML,
+    )
+}
+
+/// `GET /chat` — Serves the embedded Rusty Nimji Chat Workspace UI.
+pub async fn chat_ui() -> impl IntoResponse {
+    (
+        [
+            (CONTENT_TYPE, "text/html; charset=utf-8"),
+            (CACHE_CONTROL, "no-cache"),
+        ],
+        CHAT_HTML,
     )
 }
 

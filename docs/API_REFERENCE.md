@@ -53,7 +53,10 @@ Base URL (default): `http://127.0.0.1:8787`
 ### 1. Operations Console, Telemetry & Health
 
 #### `GET /`
-Serves the built-in **Rusty Nimji System Status** page (embedded HTML/CSS/JS inside the single binary) with live uptime/traffic/latency/memory metrics, 60-minute service timelines, active endpoints, and recent activity.
+Serves the built-in **Rusty Nimji System Status** page (embedded HTML/CSS/JS inside the single binary) with live uptime/traffic/latency/memory metrics, 60-minute service timelines, active endpoints, recent activity, and a direct **Open Chat** link to `/chat`.
+
+#### `GET /chat`
+Serves the embedded **Rusty Nimji Chat Workspace** (streaming chat, live Gemini model selector, vision uploads, image generation/search, and full edit/undo/redo/delete controls).
 
 #### `GET /telemetry` (and `GET /api/v1/telemetry`)
 Returns a live JSON telemetry snapshot (`system`, `traffic`, `memory`, `storage`, `auth`, `extension`, `subsystems`, `endpoints`, `events`). Never includes raw `COOKIES`, `AT_TOKEN`, `F_SID`, or `API_KEY` values.

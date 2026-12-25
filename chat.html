@@ -112,6 +112,23 @@
         place-items: center;
       }
 
+      .status-nav-link {
+        text-decoration: none;
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--ink-secondary);
+        padding: 4px 8px;
+        border-radius: 7px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        transition: border-color 140ms ease, color 140ms ease;
+      }
+
+      .status-nav-link:hover {
+        border-color: var(--accent-border);
+        color: var(--accent);
+      }
+
       .new-chat-btn {
         width: 100%;
         display: flex;
@@ -1371,6 +1388,7 @@
             <span class="brand-mark">RN</span>
             <span>Rusty Nimji</span>
           </div>
+          <a class="status-nav-link" id="statusNavLink" href="/">Status</a>
         </div>
 
         <button class="new-chat-btn" id="newChatBtn" type="button">+ New Chat</button>
@@ -1513,7 +1531,12 @@
       (() => {
         "use strict";
 
-        const DEFAULT_API_URL = "https://rusty-nimji.go.altare.global";
+        const IS_HTTP_ORIGIN =
+          typeof window !== "undefined" &&
+          (window.location.protocol === "http:" || window.location.protocol === "https:");
+        const DEFAULT_API_URL = IS_HTTP_ORIGIN
+          ? window.location.origin
+          : "https://rusty-nimji.go.altare.global";
         const STORAGE_CONVS = "nimji_workspace_convs_v1";
         const STORAGE_SETTINGS = "nimji_workspace_settings_v1";
 
@@ -3188,7 +3211,18 @@
           $("lightbox").addEventListener("click", () => $("lightbox").classList.add("hidden"));
         }
 
+        function updateStatusNavLink() {
+          const link = $("statusNavLink");
+          if (!link) return;
+          link.href = IS_HTTP_ORIGIN ? "/" : `${settings.apiUrl}/`;
+          if (!IS_HTTP_ORIGIN) {
+            link.target = "_blank";
+            link.rel = "noopener";
+          }
+        }
+
         function init() {
+          updateStatusNavLink();
           renderSidebar();
           renderMessages();
           renderModelPicker();

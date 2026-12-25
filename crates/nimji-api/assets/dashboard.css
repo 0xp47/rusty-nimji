@@ -140,6 +140,30 @@ body {
   color: var(--ink);
 }
 
+.btn-secondary {
+  text-decoration: none;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 7px 13px;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.btn-secondary:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: #fff7f2;
+}
+
 .btn-primary {
   font-family: var(--font-sans);
   font-size: 13px;
@@ -744,6 +768,10 @@ body {
   .brand-scope {
     display: none;
   }
+  .topbar-actions {
+    gap: 8px;
+  }
+  .btn-secondary,
   .btn-primary {
     padding: 7px 11px;
   }

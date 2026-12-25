@@ -363,6 +363,21 @@ async fn operations_dashboard_and_telemetry_endpoints_serve_cleanly() {
     let html = String::from_utf8_lossy(&html_bytes);
     assert!(html.contains("Rusty Nimji"));
     assert!(html.contains("/assets/dashboard.js"));
+    assert!(html.contains("href=\"/chat\""));
+
+    // GET /chat returns embedded Chat Workspace UI
+    let chat_ui_res = app
+        .clone()
+        .oneshot(Request::get("/chat").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(chat_ui_res.status(), StatusCode::OK);
+    let chat_ui_bytes = axum::body::to_bytes(chat_ui_res.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let chat_ui = String::from_utf8_lossy(&chat_ui_bytes);
+    assert!(chat_ui.contains("Rusty Nimji"));
+    assert!(chat_ui.contains("/api/v1/chat/stream"));
 
     // GET /telemetry returns real structured metrics without leaking secrets
     let tel_res = app

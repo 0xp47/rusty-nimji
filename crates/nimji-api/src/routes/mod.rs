@@ -49,6 +49,7 @@ pub fn build_router(state: AppState) -> Router {
     let max_body_bytes = state.server_config.max_upload_bytes();
     Router::new()
         .route("/", get(dashboard::index))
+        .route("/chat", get(dashboard::chat_ui))
         .route("/assets/dashboard.css", get(dashboard::stylesheet))
         .route("/assets/dashboard.js", get(dashboard::script))
         .route("/assets/logo.png", get(dashboard::logo))
