@@ -1,0 +1,39 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/nimji-core",
+    "crates/nimji-api",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.90"
+license = "MIT"
+authors = ["0xp47"]
+repository = "https://github.com/0xp47/rusty-nimji"
+
+[workspace.dependencies]
+axum = { version = "0.8", features = ["multipart"] }
+base64 = "0.23"
+bytes = "1"
+futures-util = "0.3"
+regex = "1"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "charset", "stream", "gzip", "brotli", "deflate", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tokio-stream = "0.1"
+tower = "0.5"
+tower-http = { version = "0.7", features = ["cors", "trace", "fs", "limit"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+opt-level = 3

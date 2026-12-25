@@ -1,0 +1,457 @@
+use crate::auth::{check_gemini_session_auth, rotate_google_cookies, run_batchexecute_keepalive};
+use crate::config::{random_req_id, validate_config};
+use crate::error::{NimjiError, Result, redact_error_body};
+use crate::images::{download_images, upgrade_gg_dl_urls, upload_image_bytes, upload_image_file};
+use crate::parser::{
+    extract_response, is_signed_out_image_gen_refusal, sort_stable_google_image_urls,
+};
+use crate::protocol::headers::{build_stream_headers, extract_set_cookies, merge_cookie_header};
+use crate::protocol::payload::{build_stream_generate_url, build_stream_payload};
+use crate::protocol::stream::parse_stream_chunks;
+use crate::types::{
+    ConversationState, GenerateOptions, GenerateResult, ImageAttachment, NimjiAuth, NimjiConfig,
+    SessionAuthStatus, StreamMeta,
+};
+use futures_util::StreamExt;
+use reqwest::header::CONTENT_TYPE;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::{Mutex, RwLock, mpsc};
+use tracing::{debug, info, warn};
+use uuid::Uuid;
+
+struct ActiveSession {
+    auth: NimjiAuth,
+    bl_param: String,
+}
+
+/// Async, thread-safe Gemini web `StreamGenerate` client with persistent HTTP pooling,
+/// automatic `Set-Cookie` / `RotateCookies` refreshing, prefix-checked token streaming,
+/// multimodal upload, and host-scoped `=s0` image downloads.
+#[derive(Clone)]
+pub struct NimjiClient {
+    base_config: Arc<NimjiConfig>,
+    active: Arc<RwLock<ActiveSession>>,
+    /// Persistent pooled client for `StreamGenerate`, `batchexecute`, `RotateCookies`, uploads.
+    http: reqwest::Client,
+    /// Separate client with redirects disabled so image downloads enforce per-host cookie scoping.
+    no_redirect_http: reqwest::Client,
+    /// Serializes upstream Gemini turns so conversation tokens stay consistent.
+    turn_lock: Arc<Mutex<()>>,
+}
+
+impl NimjiClient {
+    /// Creates a new [`NimjiClient`] after validating required auth fields.
+    pub fn new(config: NimjiConfig) -> Result<Self> {
+        validate_config(&config)?;
+        Self::build(config)
+    }
+
+    /// Creates a new [`NimjiClient`] even if `COOKIES` / `AT_TOKEN` / `F_SID` are not set yet.
+    /// Useful for API servers waiting for credentials to be pushed by the browser extension.
+    pub fn new_allow_empty(config: NimjiConfig) -> Result<Self> {
+        Self::build(config)
+    }
+
+    fn build(config: NimjiConfig) -> Result<Self> {
+        let http = reqwest::Client::builder()
+            .pool_idle_timeout(Duration::from_millis(config.runtime.pool_idle_timeout_ms))
+            .pool_max_idle_per_host(config.runtime.pool_max_idle_per_host)
+            .tcp_keepalive(Duration::from_millis(config.runtime.tcp_keepalive_ms))
+            .connect_timeout(Duration::from_millis(config.runtime.connect_timeout_ms))
+            .build()?;
+
+        let no_redirect_http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .pool_idle_timeout(Duration::from_millis(
+                config.runtime.image_pool_idle_timeout_ms,
+            ))
+            .connect_timeout(Duration::from_millis(
+                config.runtime.image_connect_timeout_ms,
+            ))
+            .build()?;
+
+        let active = ActiveSession {
+            auth: config.auth.clone(),
+            bl_param: config.context.bl_param.clone(),
+        };
+
+        Ok(Self {
+            base_config: Arc::new(config),
+            active: Arc::new(RwLock::new(active)),
+            http,
+            no_redirect_http,
+            turn_lock: Arc::new(Mutex::new(())),
+        })
+    }
+
+    /// Returns `true` when `COOKIES`, `AT_TOKEN`, and `F_SID` are all non-empty.
+    pub async fn has_credentials(&self) -> bool {
+        let guard = self.active.read().await;
+        !guard.auth.cookies.is_empty()
+            && !guard.auth.at_token.is_empty()
+            && !guard.auth.f_sid.is_empty()
+    }
+
+    async fn snapshot_config(&self) -> NimjiConfig {
+        let guard = self.active.read().await;
+        let mut cfg = (*self.base_config).clone();
+        cfg.auth = guard.auth.clone();
+        cfg.context.bl_param = guard.bl_param.clone();
+        cfg
+    }
+
+    async fn merge_incoming_cookies(&self, set_cookies: &[String]) {
+        if set_cookies.is_empty() {
+            return;
+        }
+        let mut guard = self.active.write().await;
+        guard.auth.cookies = merge_cookie_header(&guard.auth.cookies, set_cookies);
+    }
+
+    /// Probes `gemini.google.com/app` without mutating active credentials.
+    pub async fn check_session(&self) -> SessionAuthStatus {
+        let cfg = self.snapshot_config().await;
+        if validate_config(&cfg).is_err() {
+            return SessionAuthStatus {
+                signed_in: false,
+                status_code: 0,
+                reason: Some(
+                    "No Gemini credentials configured yet — connect the Rusty Nimji browser extension or set .env."
+                        .to_string(),
+                ),
+                bl_param: None,
+                rotated_cookies: false,
+                at_token: None,
+                f_sid: None,
+                updated_cookies: None,
+            };
+        }
+        check_gemini_session_auth(&self.http, &cfg, false).await
+    }
+
+    /// Probes `gemini.google.com/app`, attempts `RotateCookies` if needed, and updates
+    /// in-memory cookies, `SNlM0e`, `FdrFJe`, and `bl_param` when signed in.
+    pub async fn refresh_session(&self) -> SessionAuthStatus {
+        let cfg = self.snapshot_config().await;
+        if validate_config(&cfg).is_err() {
+            return SessionAuthStatus {
+                signed_in: false,
+                status_code: 0,
+                reason: Some(
+                    "No Gemini credentials configured yet — connect the Rusty Nimji browser extension or set .env."
+                        .to_string(),
+                ),
+                bl_param: None,
+                rotated_cookies: false,
+                at_token: None,
+                f_sid: None,
+                updated_cookies: None,
+            };
+        }
+        let status = check_gemini_session_auth(&self.http, &cfg, true).await;
+
+        let mut guard = self.active.write().await;
+        if let Some(ref updated) = status.updated_cookies {
+            guard.auth.cookies = updated.clone();
+        }
+        if status.signed_in {
+            if let Some(ref at) = status.at_token {
+                guard.auth.at_token = at.clone();
+            }
+            if let Some(ref fsid) = status.f_sid {
+                guard.auth.f_sid = fsid.clone();
+            }
+            if let Some(ref bl) = status.bl_param {
+                guard.bl_param = bl.clone();
+            }
+        }
+        status
+    }
+
+    /// Replaces in-memory Gemini credentials at runtime (e.g. pushed from the browser extension)
+    /// and immediately verifies the new session against `gemini.google.com/app`.
+    pub async fn update_credentials(
+        &self,
+        auth: NimjiAuth,
+        bl_param: Option<String>,
+    ) -> Result<SessionAuthStatus> {
+        let mut check_cfg = (*self.base_config).clone();
+        check_cfg.auth = auth.clone();
+        validate_config(&check_cfg)?;
+
+        {
+            let mut guard = self.active.write().await;
+            guard.auth = auth;
+            if let Some(bl) = bl_param
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+            {
+                guard.bl_param = bl;
+            }
+        }
+
+        Ok(self.refresh_session().await)
+    }
+
+    /// Uploads raw image bytes and returns an [`ImageAttachment`] contribution token.
+    pub async fn upload_image_bytes(
+        &self,
+        file_name: &str,
+        mime_type: Option<&str>,
+        bytes: Vec<u8>,
+    ) -> Result<ImageAttachment> {
+        let cfg = self.snapshot_config().await;
+        validate_config(&cfg)?;
+        upload_image_bytes(&self.http, &cfg, file_name, mime_type, bytes).await
+    }
+
+    /// Uploads a local image file and returns an [`ImageAttachment`] contribution token.
+    pub async fn upload_image_file(&self, file_path: &Path) -> Result<ImageAttachment> {
+        let cfg = self.snapshot_config().await;
+        validate_config(&cfg)?;
+        upload_image_file(&self.http, &cfg, file_path).await
+    }
+
+    /// Generates a response using an explicit conversation state (ideal for multi-session APIs).
+    pub async fn generate(
+        &self,
+        options: GenerateOptions,
+        conversation: Option<ConversationState>,
+        token_tx: Option<mpsc::UnboundedSender<String>>,
+    ) -> Result<GenerateResult> {
+        let _guard = self.turn_lock.lock().await;
+        self.run_generate(options, conversation.unwrap_or_default(), token_tx, false)
+            .await
+    }
+
+    async fn run_generate(
+        &self,
+        options: GenerateOptions,
+        conversation: ConversationState,
+        token_tx: Option<mpsc::UnboundedSender<String>>,
+        has_refreshed_for_auth: bool,
+    ) -> Result<GenerateResult> {
+        let mut req_cfg = self.snapshot_config().await;
+        validate_config(&req_cfg)?;
+        req_cfg.context.req_id = random_req_id();
+        req_cfg.context.request_uuid = Uuid::new_v4().to_string().to_uppercase();
+
+        let use_image_timeouts = options.include_images || options.save_images;
+        let idle_timeout = Duration::from_millis(if use_image_timeouts {
+            req_cfg.runtime.image_stream_idle_timeout_ms
+        } else {
+            req_cfg.runtime.stream_idle_timeout_ms
+        });
+        let max_duration = Duration::from_millis(if use_image_timeouts {
+            req_cfg.runtime.image_stream_max_duration_ms
+        } else {
+            req_cfg.runtime.stream_max_duration_ms
+        });
+
+        let url = build_stream_generate_url(&req_cfg);
+        let headers = build_stream_headers(&req_cfg);
+        let body = build_stream_payload(
+            &req_cfg,
+            &options.prompt,
+            Some(&conversation),
+            options.image_attachment.as_ref(),
+        );
+
+        let res = self
+            .http
+            .post(&url)
+            .headers(headers)
+            .body(body)
+            .send()
+            .await?;
+
+        let status_code = res.status().as_u16();
+        let content_type = res
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("unknown")
+            .to_string();
+        let set_cookies = extract_set_cookies(res.headers());
+        self.merge_incoming_cookies(&set_cookies).await;
+
+        let mut raw_bytes: Vec<u8> = Vec::new();
+        let mut accumulated_utf8 = String::new();
+        let mut emitted_text = String::new();
+        let started = Instant::now();
+        let mut stream = res.bytes_stream();
+
+        loop {
+            let elapsed = started.elapsed();
+            if elapsed >= max_duration {
+                debug!(
+                    "Stream reached max duration ({:?}), finalizing",
+                    max_duration
+                );
+                break;
+            }
+            let remaining = max_duration - elapsed;
+            let wait = idle_timeout.min(remaining);
+
+            match tokio::time::timeout(wait, stream.next()).await {
+                Ok(Some(Ok(chunk))) => {
+                    raw_bytes.extend_from_slice(&chunk);
+                    if let Some(ref tx) = token_tx {
+                        accumulated_utf8.push_str(&String::from_utf8_lossy(&chunk));
+                        let stream_chunks = parse_stream_chunks(&accumulated_utf8);
+                        if !stream_chunks.is_empty() {
+                            let partial = extract_response(&stream_chunks, None);
+                            if let Some(partial_text) = partial.text
+                                && partial_text.len() > emitted_text.len()
+                                && partial_text.starts_with(&emitted_text)
+                            {
+                                let delta = partial_text[emitted_text.len()..].to_string();
+                                emitted_text = partial_text;
+                                let _ = tx.send(delta);
+                            }
+                        }
+                    }
+                }
+                Ok(Some(Err(err))) => {
+                    return Err(NimjiError::Transport(err));
+                }
+                Ok(None) => break,
+                Err(_) => {
+                    debug!(
+                        "Stream idle timeout ({:?}), finalizing partial response",
+                        idle_timeout
+                    );
+                    break;
+                }
+            }
+        }
+
+        let raw = String::from_utf8_lossy(&raw_bytes).into_owned();
+        if status_code != 200 {
+            return Err(NimjiError::HttpStatus {
+                status: status_code,
+                body: redact_error_body(&raw, 1200),
+            });
+        }
+
+        let chunks = parse_stream_chunks(&raw);
+        let extracted = extract_response(&chunks, Some(&raw));
+
+        // If Gemini refused image generation due to stale cookies, attempt one session refresh & retry.
+        if !has_refreshed_for_auth
+            && (options.save_images || options.include_images)
+            && extracted.image_urls.is_empty()
+            && is_signed_out_image_gen_refusal(extracted.text.as_deref())
+        {
+            let refreshed = self.refresh_session().await;
+            if refreshed.signed_in {
+                return Box::pin(self.run_generate(options, conversation, token_tx, true)).await;
+            }
+            if options.save_images {
+                return Err(NimjiError::SignedOutSession(
+                    refreshed.reason.unwrap_or_else(|| {
+                        "Session cookies are expired/signed-out; /draw requires a signed-in Gemini session."
+                            .to_string()
+                    }),
+                ));
+            }
+        }
+
+        let fresh_cfg = self.snapshot_config().await;
+        let upgraded_urls =
+            upgrade_gg_dl_urls(&self.no_redirect_http, &fresh_cfg, &extracted.image_urls).await;
+        let resolved_urls = sort_stable_google_image_urls(&upgraded_urls);
+
+        let next_conversation = if extracted.conversation.conversation_id.is_some() {
+            extracted.conversation
+        } else {
+            conversation
+        };
+
+        let saved_image_paths = if options.save_images && !resolved_urls.is_empty() {
+            let output_dir = options
+                .image_output_dir
+                .unwrap_or_else(|| PathBuf::from("./images/generated"));
+            download_images(
+                &self.no_redirect_http,
+                &fresh_cfg,
+                &resolved_urls,
+                &output_dir,
+            )
+            .await?
+        } else {
+            Vec::new()
+        };
+
+        Ok(GenerateResult {
+            text: extracted.text,
+            thought: extracted.thought,
+            image_urls: if options.include_images {
+                resolved_urls
+            } else {
+                Vec::new()
+            },
+            sources: extracted.sources,
+            saved_image_paths,
+            conversation: next_conversation,
+            meta: StreamMeta {
+                status_code,
+                content_type,
+                raw_size: raw.len(),
+                chunk_count: chunks.len(),
+            },
+        })
+    }
+
+    /// Runs one keepalive cycle (`RotateCookies` + `/batchexecute`) and merges updated cookies.
+    pub async fn keepalive_once(&self) -> Result<()> {
+        let cfg = self.snapshot_config().await;
+        if validate_config(&cfg).is_err() {
+            debug!("Skipping keepalive tick until Gemini credentials are configured");
+            return Ok(());
+        }
+        match rotate_google_cookies(&self.http, &cfg).await {
+            Ok(rot) => {
+                if rot.updated_cookies != cfg.auth.cookies {
+                    let mut guard = self.active.write().await;
+                    guard.auth.cookies = rot.updated_cookies;
+                    info!(rotated = ?rot.rotated_names, "Keepalive rotated Google cookies");
+                }
+            }
+            Err(err) => {
+                warn!(error = %err, "Keepalive RotateCookies failed");
+            }
+        }
+
+        let fresh = self.snapshot_config().await;
+        let ping = run_batchexecute_keepalive(&self.http, &fresh).await?;
+        if let Some(updated) = ping.updated_cookies {
+            let mut guard = self.active.write().await;
+            guard.auth.cookies = updated;
+        }
+        info!(
+            status = ping.status_code,
+            bytes = ping.raw_size,
+            "Keepalive batchexecute ping ok"
+        );
+        Ok(())
+    }
+
+    /// Spawns a background keepalive loop on the Tokio runtime; returns a `JoinHandle`.
+    pub fn spawn_keepalive(&self, interval: Duration) -> tokio::task::JoinHandle<()> {
+        let client = self.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(interval);
+            // Skip immediate tick so startup doesn't race with initial auth checks
+            ticker.tick().await;
+            loop {
+                ticker.tick().await;
+                if let Err(err) = client.keepalive_once().await {
+                    warn!(error = %err, "Background keepalive cycle failed");
+                }
+            }
+        })
+    }
+}

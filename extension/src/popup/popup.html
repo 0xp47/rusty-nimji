@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Rusty Nimji Auth Bridge</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main>
+      <header class="header">
+        <div class="brand">
+          <img src="../../assets/icon.png" alt="Rusty Nimji Logo" />
+          <div>
+            <h1>Rusty Nimji</h1>
+            <span id="extSubtitle" class="subtitle">Auth Bridge</span>
+          </div>
+        </div>
+        <div class="header-actions">
+          <button id="refreshBtn" class="icon-btn" type="button" title="Refresh Gemini tokens">
+            Refresh
+          </button>
+          <button
+            id="settingsToggleBtn"
+            class="icon-btn icon-only"
+            type="button"
+            title="Extension Settings"
+            aria-label="Open Settings"
+          >
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- MAIN VIEW -->
+      <section id="mainView">
+        <div id="apiConnBar" class="conn-bar disconnected">
+          <div class="conn-left">
+            <span class="dot" aria-hidden="true"></span>
+            <span id="apiConnText">API: Checking connection...</span>
+          </div>
+          <button id="openSettingsLink" class="conn-link" type="button">Settings</button>
+        </div>
+
+        <div id="status" class="status error" role="status">Checking Gemini session...</div>
+
+        <section class="badges" aria-label="Credential health">
+          <span id="badgeSid" class="badge">SID</span>
+          <span id="badgeHsid" class="badge">HSID</span>
+          <span id="badgePsid" class="badge">1PSID</span>
+          <span id="badgePsidTs" class="badge">1PSIDTS</span>
+          <span id="badgeAt" class="badge">AT</span>
+          <span id="badgeFsid" class="badge">F_SID</span>
+        </section>
+
+        <textarea
+          id="envOutput"
+          readonly
+          spellcheck="false"
+          placeholder="Open https://gemini.google.com while signed in to capture credentials..."
+        ></textarea>
+
+        <button id="syncBtn" class="btn accent" type="button">Sync Credentials to API</button>
+
+        <div class="actions">
+          <button id="copyBtn" class="btn primary" type="button">Copy .env</button>
+          <button id="downloadBtn" class="btn secondary" type="button">Download .env</button>
+        </div>
+
+        <footer class="footer">
+          <button id="clearBtn" class="link-btn" type="button">Clear captured tokens</button>
+        </footer>
+      </section>
+
+      <!-- SETTINGS VIEW -->
+      <section id="settingsView" class="hidden" aria-label="Extension Settings">
+        <div class="settings-header">
+          <button id="backBtn" class="icon-btn" type="button">← Back</button>
+          <h2>Settings</h2>
+        </div>
+
+        <div id="settingsStatus" class="status info hidden" role="status"></div>
+
+        <div class="settings-card">
+          <label class="field">
+            <span class="field-label">API Base URL</span>
+            <input
+              id="apiUrlInput"
+              type="url"
+              placeholder="http://127.0.0.1:8787"
+            />
+          </label>
+
+          <label class="field">
+            <span class="field-label">API Key (optional)</span>
+            <div class="input-with-btn">
+              <input
+                id="apiKeyInput"
+                type="password"
+                placeholder="Leave blank if API_KEY is unset"
+                autocomplete="off"
+              />
+              <button id="toggleKeyBtn" class="mini-btn" type="button">Show</button>
+            </div>
+          </label>
+
+          <label class="checkbox-field">
+            <input id="persistEnvCheckbox" type="checkbox" />
+            <span class="checkbox-text">
+              Also write to server <code>.env</code>
+              <small>Requires <code>ALLOW_ENV_SYNC=true</code> on server</small>
+            </span>
+          </label>
+
+          <label class="checkbox-field">
+            <input id="autoSyncCheckbox" type="checkbox" />
+            <span class="checkbox-text">
+              Auto-sync when Gemini session updates
+              <small>Automatically pushes rotated cookies/tokens to API</small>
+            </span>
+          </label>
+
+          <div class="settings-actions">
+            <button id="testConnectBtn" class="btn secondary" type="button">Test &amp; Connect</button>
+            <button id="saveSettingsBtn" class="btn primary" type="button">Save Settings</button>
+          </div>
+        </div>
+
+        <div id="serverInfoCard" class="server-info">
+          <div class="info-row">
+            <span>Server Status</span>
+            <strong id="infoConnState">Checking...</strong>
+          </div>
+          <div class="info-row">
+            <span>Server Version</span>
+            <strong id="infoVersion">—</strong>
+          </div>
+          <div class="info-row">
+            <span>ALLOW_ENV_SYNC</span>
+            <strong id="infoEnvSync">—</strong>
+          </div>
+          <div class="info-row">
+            <span>Gemini Session on API</span>
+            <strong id="infoGeminiSignedIn">—</strong>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

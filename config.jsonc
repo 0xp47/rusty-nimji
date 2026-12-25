@@ -1,0 +1,62 @@
+{
+  // Leave MODEL as "auto" for the built-in default Gemini web build ID,
+  // or set BL_PARAM in .env to pin your browser's exact `bl=` query parameter.
+  "MODEL": "auto",
+
+  "endpoints": {
+    "GEMINI_BASE_URL": "https://gemini.google.com",
+    "ACCOUNTS_BASE_URL": "https://accounts.google.com",
+    "GOOGLE_REFERER_URL": "https://www.google.com/",
+    "GEMINI_UPLOAD_URL": "https://push.clients6.google.com/upload/?upload_protocol=resumable",
+    "GEMINI_LH3_HOST": "lh3.googleusercontent.com",
+    "GEMINI_APP_PATH": "/app",
+    "GEMINI_STREAM_PATH": "/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate",
+    "GEMINI_BATCHEXECUTE_PATH": "/_/BardChatUi/data/batchexecute",
+    "ACCOUNTS_ROTATE_PATH": "/RotateCookies",
+    "ACCOUNTS_ROTATE_REFERER_PATH": "/RotateCookiesPage"
+  },
+
+  "runtime": {
+    "STREAM_IDLE_TIMEOUT_MS": 60000,
+    "STREAM_MAX_DURATION_MS": 180000,
+    "IMAGE_STREAM_IDLE_TIMEOUT_MS": 120000,
+    "IMAGE_STREAM_MAX_DURATION_MS": 600000,
+    "CONNECT_TIMEOUT_MS": 20000,
+    "IMAGE_CONNECT_TIMEOUT_MS": 15000,
+    "POOL_IDLE_TIMEOUT_MS": 90000,
+    "IMAGE_POOL_IDLE_TIMEOUT_MS": 60000,
+    "POOL_MAX_IDLE_PER_HOST": 8,
+    "TCP_KEEPALIVE_MS": 30000,
+    "AUTH_PROBE_TIMEOUT_MS": 20000,
+    "ROTATE_COOKIES_TIMEOUT_MS": 15000,
+    "KEEPALIVE_TIMEOUT_MS": 45000,
+    "UPLOAD_START_TIMEOUT_MS": 30000,
+    "UPLOAD_FINALIZE_TIMEOUT_MS": 60000,
+    "IMAGE_DOWNLOAD_TIMEOUT_MS": 8000,
+    "IMAGE_DOWNLOAD_MAX_HOPS": 6,
+    "IMAGE_DOWNLOAD_CONCURRENCY": 4,
+    "MAX_IMAGE_DOWNLOAD_BYTES": 41943040
+  },
+
+  "keepalive": {
+    "KEEPALIVE_INTERVAL_MINUTES": 10,
+    "KEEPALIVE_RPC": "aPya6c"
+  },
+
+  "browser": {
+    "CHROME_FULL_VERSION": "147.0.7727.56",
+    "LANGUAGE": "en",
+    "ACCEPT_LANGUAGE": "en-US,en;q=0.9",
+    "SEC_CH_UA_PLATFORM": "Windows",
+    "SEC_CH_UA_PLATFORM_VERSION": "19.0.0",
+    "X_BROWSER_CHANNEL": "stable",
+    "X_BROWSER_YEAR": "2026"
+  },
+
+  "server": {
+    "SERVICE_NAME": "rusty-nimji",
+    "MAX_UPLOAD_MB": 25,
+    "IMAGE_GEN_PROMPT_PREFIX": "Create an image of:",
+    "IMAGE_SEARCH_PROMPT_PREFIX": "Search Google for images of:"
+  }
+}

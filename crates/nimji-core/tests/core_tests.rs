@@ -1,0 +1,280 @@
+use nimji_core::config::{load_config, parse_env_file, strip_json_comments, validate_config};
+use nimji_core::error::redact_error_body;
+use nimji_core::images::infer_mime_type;
+use nimji_core::parser::{
+    extract_response, is_signed_out_image_gen_refusal, sort_stable_google_image_urls,
+};
+use nimji_core::protocol::headers::{
+    chrome_major_from_full_version, filter_google_dot_com_cookies, merge_cookie_header,
+};
+use nimji_core::protocol::payload::{
+    build_batchexecute_body, build_batchexecute_url, build_stream_generate_url,
+    build_stream_payload,
+};
+use nimji_core::protocol::stream::parse_stream_chunks;
+use nimji_core::{ConversationState, ImageAttachment, SessionManager};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use uuid::Uuid;
+
+fn wrb_frame(payload: &Value) -> Value {
+    json!([[null, null, payload.to_string()]])
+}
+
+fn stub_overrides() -> HashMap<String, String> {
+    HashMap::from([
+        (
+            "COOKIES".into(),
+            "SID=sid1; HSID=hsid1; __Secure-1PSID=psid1".into(),
+        ),
+        ("AT_TOKEN".into(), "tok_test_123".into()),
+        ("F_SID".into(), "-1234567890".into()),
+    ])
+}
+
+#[test]
+fn config_strips_jsonc_comments_without_corrupting_urls() {
+    let raw = r#"{
+        // top-level comment
+        "MODEL": "auto", /* block comment */
+        "url": "https://example.com//keep-me"
+    }"#;
+    let stripped = strip_json_comments(raw);
+    let parsed: Value = serde_json::from_str(&stripped).expect("valid json after stripping");
+    assert_eq!(parsed["MODEL"], "auto");
+    assert_eq!(parsed["url"], "https://example.com//keep-me");
+}
+
+#[test]
+fn config_parses_bom_prefixed_env_file() {
+    let tmp = std::env::temp_dir().join(format!("rusty-nimji-env-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let env_path = tmp.join(".env");
+    std::fs::write(
+        &env_path,
+        "\u{FEFF}COOKIES='SID=abc; HSID=xyz'\nAT_TOKEN=\"tok1\"\n",
+    )
+    .unwrap();
+
+    let parsed = parse_env_file(&env_path);
+    assert_eq!(
+        parsed.get("COOKIES").map(String::as_str),
+        Some("SID=abc; HSID=xyz")
+    );
+    assert_eq!(parsed.get("AT_TOKEN").map(String::as_str), Some("tok1"));
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn config_validation_reports_missing_auth_fields() {
+    let tmp = std::env::temp_dir().join(format!("rusty-nimji-cfg-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    let empty = HashMap::from([
+        ("COOKIES".into(), String::new()),
+        ("AT_TOKEN".into(), String::new()),
+        ("F_SID".into(), String::new()),
+    ]);
+    let cfg = load_config(Some(&tmp), Some(&empty)).unwrap();
+    let err = validate_config(&cfg).unwrap_err().to_string();
+    assert!(err.contains("COOKIES"));
+    assert!(err.contains("AT_TOKEN"));
+    assert!(err.contains("F_SID"));
+
+    let ok_cfg = load_config(Some(&tmp), Some(&stub_overrides())).unwrap();
+    assert!(validate_config(&ok_cfg).is_ok());
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn cookie_merge_and_google_dot_com_scoping() {
+    let merged = merge_cookie_header(
+        "__Secure-1PSID=old1; __Secure-1PSIDTS=old_ts; NID=abc",
+        &[
+            "__Secure-1PSIDTS=new_ts; Path=/; Secure; HttpOnly".into(),
+            "__Secure-1PSIDCC=new_cc; Path=/; Secure".into(),
+        ],
+    );
+    assert!(merged.contains("__Secure-1PSID=old1"));
+    assert!(merged.contains("__Secure-1PSIDTS=new_ts"));
+    assert!(!merged.contains("old_ts"));
+    assert!(merged.contains("__Secure-1PSIDCC=new_cc"));
+
+    let scoped = filter_google_dot_com_cookies(
+        "SID=s1; HSID=h1; __Secure-1PSID=p1; OSID=host_only; __Secure-OSID=host2; COMPASS=c1; _ga=g1",
+    );
+    assert!(scoped.contains("SID=s1"));
+    assert!(scoped.contains("HSID=h1"));
+    assert!(scoped.contains("__Secure-1PSID=p1"));
+    assert!(!scoped.contains("OSID="));
+    assert!(!scoped.contains("__Secure-OSID="));
+    assert!(!scoped.contains("COMPASS="));
+    assert!(!scoped.contains("_ga="));
+}
+
+#[test]
+fn protocol_url_payload_and_stream_chunks() {
+    let tmp = std::env::temp_dir().join(format!("rusty-nimji-proto-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let cfg = load_config(Some(&tmp), Some(&stub_overrides())).unwrap();
+
+    assert_eq!(chrome_major_from_full_version("147.0.7727.56"), "147");
+    let url = build_stream_generate_url(&cfg);
+    assert!(url.contains("/StreamGenerate?"));
+    assert!(url.ends_with("&rt=c"));
+
+    let batch_url = build_batchexecute_url(&cfg);
+    assert!(batch_url.contains("rpcids=aPya6c"));
+    let batch_body = build_batchexecute_body(&cfg).unwrap();
+    assert!(batch_body.contains("f.req=") && batch_body.contains("at=tok_test_123"));
+
+    let att = ImageAttachment {
+        token_path: "/contrib_service/ttl_1d/token123".into(),
+        mime_type: "image/png".into(),
+        file_name: "leaf.png".into(),
+    };
+    let text_body = build_stream_payload(&cfg, "hello", None, None);
+    let img_body = build_stream_payload(&cfg, "hello", None, Some(&att));
+    assert_ne!(text_body, img_body);
+    assert!(img_body.contains("contrib_service"));
+
+    let j1 = json!(["chunk1"]).to_string();
+    let j2 = json!(["chunk2"]).to_string();
+    let raw = format!(")]}}'\n{}\n{}\n{}\n{}", j1.len(), j1, j2.len(), j2);
+    let parsed = parse_stream_chunks(&raw);
+    assert_eq!(parsed.len(), 2);
+    assert_eq!(parsed[0], json!(["chunk1"]));
+    assert_eq!(parsed[1], json!(["chunk2"]));
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn parser_extracts_canonical_short_reply_over_limit_banners_and_handles_images() {
+    let mut payload_vec = vec![Value::Null; 55];
+    payload_vec[1] = json!(["c_conv123", "r_resp456"]);
+    payload_vec[4] = json!([["rc_choice789", ["NIMJI_LIVE_OK"]]]);
+    payload_vec[52] = json!([
+        null,
+        [
+            "Deep Research will be available again when your limit resets. Upgrade for higher limits and more",
+            "You can keep chatting until your limit resets. Upgrade for higher limits and more."
+        ]
+    ]);
+    let res = extract_response(&[wrb_frame(&Value::Array(payload_vec))], None);
+    assert_eq!(res.text.as_deref(), Some("NIMJI_LIVE_OK"));
+    assert_eq!(
+        res.conversation.conversation_id.as_deref(),
+        Some("c_conv123")
+    );
+    assert_eq!(res.conversation.response_id.as_deref(), Some("r_resp456"));
+    assert_eq!(res.conversation.choice_id.as_deref(), Some("rc_choice789"));
+
+    // Image-only response with thought trace and internal usercontent citation
+    let mut img_payload = vec![Value::Null; 55];
+    img_payload[1] = json!(["c_img1", "r_img1"]);
+    let mut choice = vec![Value::Null; 38];
+    choice[0] = json!("rc_img1");
+    choice[1] = json!(["\n\nhttp://googleusercontent.com/image_generation_content/0_1173\n\n"]);
+    choice[12] = json!([
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        [[[
+            null,
+            null,
+            null,
+            [
+                null,
+                1,
+                "img.jpg",
+                "https://lh3.googleusercontent.com/gg-dl/IMGTOKEN01234567890123456789012345678901"
+            ]
+        ]]]
+    ]);
+    choice[37] = json!([["**Designing Scene**\n\nWarm origami fox lighting."]]);
+    img_payload[4] = json!([Value::Array(choice)]);
+    img_payload[50] = json!([
+        "https://contribution.usercontent.google.com/download?filename=thought_signature_123.pb",
+        "https://www.gstatic.com/images/branding/productlogos/googleg_gradient/v1/web-96dp/logo.png",
+        "https://t1.gstatic.com/faviconV2?url=https://nodejs.org/"
+    ]);
+
+    let img_res = extract_response(&[wrb_frame(&Value::Array(img_payload))], None);
+    assert_eq!(img_res.text, None);
+    assert!(
+        img_res
+            .thought
+            .as_deref()
+            .unwrap_or("")
+            .contains("Designing Scene")
+    );
+    assert_eq!(img_res.image_urls.len(), 1);
+    assert!(img_res.image_urls[0].contains("/gg-dl/"));
+    assert!(img_res.sources.is_empty());
+
+    let sorted = sort_stable_google_image_urls(&[
+        "https://example.com/a.jpg".into(),
+        "https://lh3.googleusercontent.com/gg/abc123".into(),
+        "https://lh3.googleusercontent.com/rd-gg-dl/xyz789".into(),
+    ]);
+    assert!(sorted[0].contains("/rd-gg-dl/"));
+    assert!(sorted[1].contains("/gg/"));
+    assert!(sorted[2].contains("example.com"));
+
+    assert!(is_signed_out_image_gen_refusal(Some(
+        "Are you signed in? I can search for images, but can't seem to create any for you right now."
+    )));
+    assert!(!is_signed_out_image_gen_refusal(Some(
+        "Here is your generated image of a fox."
+    )));
+}
+
+#[test]
+fn redaction_and_mime_inference() {
+    let redacted = redact_error_body("err SID=g.a000abcdefghijk123456789; ok", 200);
+    assert!(redacted.contains("SID=[redacted]"));
+    assert!(!redacted.contains("g.a000abcdefghijk123456789"));
+
+    assert_eq!(infer_mime_type("photo.PNG"), "image/png");
+    assert_eq!(infer_mime_type("pic.jpeg"), "image/jpeg");
+    assert_eq!(infer_mime_type("anim.webp"), "image/webp");
+    assert_eq!(infer_mime_type("unknown.xyz"), "application/octet-stream");
+}
+
+#[tokio::test]
+async fn session_manager_isolates_and_persists_multiple_sessions() {
+    let tmp = std::env::temp_dir().join(format!("rusty-nimji-sess-{}", Uuid::new_v4()));
+    let mgr = SessionManager::with_directory(&tmp);
+
+    let s1 = ConversationState {
+        conversation_id: Some("c_user_a".into()),
+        response_id: Some("r_user_a".into()),
+        choice_id: Some("rc_user_a".into()),
+    };
+    let s2 = ConversationState {
+        conversation_id: Some("c_user_b".into()),
+        response_id: Some("r_user_b".into()),
+        choice_id: None,
+    };
+
+    mgr.set("session-a", s1.clone()).await.unwrap();
+    mgr.set("session-b", s2.clone()).await.unwrap();
+
+    // Reload via fresh SessionManager instance from disk
+    let mgr2 = SessionManager::with_directory(&tmp);
+    assert_eq!(mgr2.get("session-a").await, s1);
+    assert_eq!(mgr2.get("session-b").await, s2);
+
+    mgr2.clear("session-a").await.unwrap();
+    assert!(mgr2.get("session-a").await.is_empty());
+    assert_eq!(mgr2.get("session-b").await, s2);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
