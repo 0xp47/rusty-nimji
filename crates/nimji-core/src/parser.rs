@@ -150,6 +150,9 @@ fn normalize_for_lh3_scan(raw: &str) -> String {
     raw.replace(r"\/", "/")
         .replace(r"\u002f", "/")
         .replace(r"\u002F", "/")
+        .replace(r"\u003d", "=")
+        .replace(r"\u003D", "=")
+        .replace(r"\u0026", "&")
 }
 
 fn trim_trailing_json_cruft(url: &str) -> &str {
@@ -167,7 +170,7 @@ fn discover_lh3_image_urls(blob: &str, out: &mut Vec<String>, seen: &mut HashSet
     static LH3_RE: OnceLock<Regex> = OnceLock::new();
     let re = LH3_RE.get_or_init(|| {
         Regex::new(
-            r#"(?i)https://lh3\.googleusercontent\.com/(?:rd-gg-dl|rd-gg|gg-dl|gg|blogger_img_proxy)/[^"\s]+"#,
+            r#"(?i)https://lh3\.googleusercontent\.com/(?:rd-gg-dl|rd-gg|gg-dl|gg-d|gg|aida-public|blogger_img_proxy)/[^"\s\\]+"#,
         )
         .expect("valid lh3 regex")
     });

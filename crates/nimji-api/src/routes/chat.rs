@@ -1,4 +1,5 @@
 use crate::error::{ApiError, ApiOk};
+use crate::routes::images::{SavedImageItem, build_saved_items};
 use crate::state::AppState;
 use crate::telemetry::TelemetryStore;
 use axum::Json;
@@ -82,6 +83,10 @@ pub struct ChatResponse {
     pub text: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thought: Option<String>,
+    /// Downloaded, directly servable images (e.g. `"/images/generated/..."`) when Gemini
+    /// generates or returns images during a chat turn.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<SavedImageItem>,
     pub image_urls: Vec<String>,
     pub sources: Vec<GroundingSource>,
     pub parent_conversation: ConversationState,
@@ -290,13 +295,22 @@ pub async fn chat(
     opts.model = resolved_model.mode;
     opts.model_selection = resolved_model.selection;
     opts.include_images = req.include_images;
-    opts.save_images = false;
+    opts.save_images = req.include_images;
+    if req.include_images {
+        opts.image_output_dir = Some(state.server_config.image_dir.join("generated"));
+    }
     opts.image_attachment = attachment;
 
     let result = state
         .client
         .generate(opts, Some(prev_conv.clone()), None)
         .await?;
+
+    let saved_images = if result.saved_image_paths.is_empty() {
+        Vec::new()
+    } else {
+        build_saved_items(&result.saved_image_paths, "/images/generated", false).await
+    };
 
     state
         .sessions
@@ -319,6 +333,7 @@ pub async fn chat(
         model_label: Some(resolved_model.label),
         text: result.text,
         thought: result.thought,
+        images: saved_images,
         image_urls: result.image_urls,
         sources: result.sources,
         parent_conversation: prev_conv,
@@ -396,7 +411,10 @@ pub async fn chat_stream(
         opts.model = resolved_model.mode;
         opts.model_selection = resolved_model.selection;
         opts.include_images = include_images;
-        opts.save_images = false;
+        opts.save_images = include_images;
+        if include_images {
+            opts.image_output_dir = Some(state_clone.server_config.image_dir.join("generated"));
+        }
         opts.image_attachment = attachment;
 
         // Abort upstream generation immediately if the client disconnects.
@@ -412,6 +430,11 @@ pub async fn chat_stream(
 
         match res {
             Ok(result) => {
+                let saved_images = if result.saved_image_paths.is_empty() {
+                    Vec::new()
+                } else {
+                    build_saved_items(&result.saved_image_paths, "/images/generated", false).await
+                };
                 let _ = state_clone
                     .sessions
                     .record_turn(
@@ -432,6 +455,7 @@ pub async fn chat_stream(
                     model_label: Some(resolved_model.label),
                     text: result.text,
                     thought: result.thought,
+                    images: saved_images,
                     image_urls: result.image_urls,
                     sources: result.sources,
                     parent_conversation: prev_conv,

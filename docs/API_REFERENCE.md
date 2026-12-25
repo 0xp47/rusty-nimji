@@ -270,6 +270,14 @@ Response:
     "model": "cf41b0e0dd7d53e5",
     "model_label": "Auto",
     "text": "Rust borrowing lets you reference data without taking ownership...",
+    "images": [
+      {
+        "file_name": "image-1798170451404-1b4510.jpg",
+        "url": "/images/generated/image-1798170451404-1b4510.jpg",
+        "mime_type": "image/jpeg",
+        "size_bytes": 179204
+      }
+    ],
     "image_urls": [],
     "sources": [
       { "title": "The Rust Programming Language", "url": "https://doc.rust-lang.org/book/" }

@@ -77,7 +77,7 @@ pub struct ImageSearchResponse {
     pub meta: StreamMeta,
 }
 
-async fn build_saved_items(
+pub(crate) async fn build_saved_items(
     paths: &[PathBuf],
     url_prefix: &str,
     include_base64: bool,
