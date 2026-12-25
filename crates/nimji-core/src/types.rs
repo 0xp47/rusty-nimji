@@ -39,6 +39,7 @@ pub struct EndpointsConfig {
     pub batchexecute_path: String,
     pub rotate_cookies_path: String,
     pub rotate_cookies_referer_path: String,
+    pub user_status_rpc_id: String,
     pub upload_push_id: String,
     pub upload_tenant_id: String,
     pub image_fallback_user_agent: String,
@@ -122,6 +123,7 @@ pub struct RuntimeOptions {
     pub auth_probe_timeout_ms: u64,
     pub rotate_cookies_timeout_ms: u64,
     pub keepalive_timeout_ms: u64,
+    pub models_cache_ttl_ms: u64,
     pub upload_start_timeout_ms: u64,
     pub upload_finalize_timeout_ms: u64,
     pub image_download_timeout_ms: u64,
@@ -172,11 +174,107 @@ pub enum ModelMode {
     Thinking,
 }
 
+/// Low-level Gemini Web routing parameters sent inside `x-goog-ext-525001261-jspb`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelSelection {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode_category: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode_variant_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking_level: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub routing_variant_id: Option<String>,
+}
+
+impl ModelSelection {
+    pub fn is_empty(&self) -> bool {
+        self.mode_id.is_none()
+            && self.mode_category.is_none()
+            && self.mode_variant_id.is_none()
+            && self.thinking_level.is_none()
+            && self.routing_variant_id.is_none()
+    }
+}
+
+/// A single Gemini Web model option discovered dynamically from `GetUserStatus` (`otAQ7b`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GeminiModel {
+    /// Canonical identifier to pass back as `"model"` in `POST /api/v1/chat` and `/chat/stream`.
+    pub id: String,
+    /// Primary menu title shown by Gemini Web (e.g. `"Auto"`, `"Everyday help"`, `"Deeper analysis"`).
+    pub title: String,
+    /// Subtitle / model family shown under the title (e.g. `"Adapts to your needs"`, `"Helium"`, `"Neon"`).
+    pub subtitle: String,
+    /// Short pill label (e.g. `"Auto"`, `"Helium"`, `"Neon"`).
+    pub short_name: String,
+    /// Optional pill badge from Gemini Web (e.g. `"New"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub badge: Option<String>,
+    /// Whether this model is locked/upsell-gated on the active account.
+    pub locked: bool,
+    /// Whether this model is the recommended default selection.
+    pub is_default: bool,
+    /// Upstream `mode_id` hex hash (field 5 of `x-goog-ext-525001261-jspb`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode_id: Option<String>,
+    /// Upstream `mode_category` enum integer (field 15 of `x-goog-ext-525001261-jspb`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode_category: Option<u32>,
+    /// Upstream `mode_category` name (e.g. `"MODE_CATEGORY_FAST"`, `"MODE_CATEGORY_PRO"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode_category_name: Option<String>,
+    /// Upstream `mode_variant_id` (field 25 of `x-goog-ext-525001261-jspb`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode_variant_id: Option<String>,
+    /// Upstream default thinking level integer (field 16 of `x-goog-ext-525001261-jspb`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking_level: Option<u32>,
+    /// Upstream routing variant ID (field 26 of `x-goog-ext-525001261-jspb`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub routing_variant_id: Option<String>,
+}
+
+impl GeminiModel {
+    pub fn to_selection(&self) -> ModelSelection {
+        ModelSelection {
+            mode_id: self.mode_id.clone(),
+            mode_category: self.mode_category,
+            mode_variant_id: self.mode_variant_id.clone(),
+            thinking_level: self.thinking_level,
+            routing_variant_id: self.routing_variant_id.clone(),
+        }
+    }
+}
+
+/// Live catalog of unlocked Gemini Web models available to the active account.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ModelCatalog {
+    pub account_status: String,
+    pub signed_in: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy_name: Option<String>,
+    /// Only unlocked, usable chat models (locked/upsell models are filtered out).
+    pub models: Vec<GeminiModel>,
+    /// Number of locked/upsell models hidden because they are unavailable on this account.
+    pub locked_count: usize,
+    /// Recommended default model ID from `models`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_model_id: Option<String>,
+    /// Unix timestamp in milliseconds when this catalog was fetched from Gemini.
+    pub fetched_at_ms: u64,
+}
+
 /// Options for a single `generate()` call.
 #[derive(Debug, Clone)]
 pub struct GenerateOptions {
     pub prompt: String,
     pub model: ModelMode,
+    /// Explicit Gemini Web model routing parameters discovered from `GetUserStatus`.
+    /// When set, takes precedence over `model`.
+    pub model_selection: Option<ModelSelection>,
     pub include_images: bool,
     pub save_images: bool,
     pub image_output_dir: Option<PathBuf>,
@@ -188,6 +286,7 @@ impl GenerateOptions {
         Self {
             prompt: prompt.into(),
             model: ModelMode::Fast,
+            model_selection: None,
             include_images: true,
             save_images: false,
             image_output_dir: None,

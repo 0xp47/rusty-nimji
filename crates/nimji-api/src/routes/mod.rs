@@ -3,6 +3,7 @@ pub mod dashboard;
 pub mod extension;
 pub mod health;
 pub mod images;
+pub mod models;
 
 use crate::middleware::{api_key_auth, telemetry_middleware};
 use crate::state::AppState;
@@ -30,6 +31,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/extension/sync", post(extension::extension_sync))
         .route("/telemetry", get(dashboard::telemetry_snapshot))
         .route("/telemetry/probe", post(dashboard::telemetry_probe))
+        .route("/models", get(models::list_models))
         .route("/chat", post(chat::chat))
         .route("/chat/stream", post(chat::chat_stream))
         .route("/sessions/{id}", get(chat::get_session))

@@ -1,6 +1,7 @@
 use crate::defaults;
-use crate::types::{ModelMode, NimjiConfig};
+use crate::types::{ModelMode, ModelSelection, NimjiConfig};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
@@ -97,12 +98,61 @@ fn build_base_headers(config: &NimjiConfig) -> HeaderMap {
     map
 }
 
-/// Headers for `StreamGenerate` POST requests.
+/// Encodes a [`ModelSelection`] into Gemini Web's `x-goog-ext-525001261-jspb` JSPB array
+/// (1-based proto fields: 1=requestSource, 5=modeId, 8=isTempChat, 9=capabilities, 12=userTier,
+/// 15=modeCategory, 16=thinkingLevel, 25=modeVariantId, 26=routingVariantId).
+pub fn build_ext_525001261_header_value(selection: &ModelSelection) -> Option<String> {
+    if selection.is_empty() {
+        return None;
+    }
+
+    let mut fields = vec![Value::Null; 26];
+    fields[0] = json!(1);
+    if let Some(ref mode_id) = selection.mode_id
+        && !mode_id.trim().is_empty()
+    {
+        fields[4] = Value::String(mode_id.trim().to_string());
+    }
+    fields[7] = json!(0);
+    fields[8] = json!([4]);
+    fields[11] = json!(1);
+    if let Some(cat) = selection.mode_category
+        && cat > 0
+    {
+        fields[14] = json!(cat);
+    }
+    if let Some(level) = selection.thinking_level
+        && level > 0
+    {
+        fields[15] = json!(level);
+    }
+    if let Some(ref variant) = selection.mode_variant_id
+        && !variant.trim().is_empty()
+    {
+        fields[24] = Value::String(variant.trim().to_string());
+    }
+    if let Some(ref routing) = selection.routing_variant_id
+        && !routing.trim().is_empty()
+    {
+        fields[25] = Value::String(routing.trim().to_string());
+    }
+
+    while matches!(fields.last(), Some(Value::Null)) {
+        fields.pop();
+    }
+
+    Some(Value::Array(fields).to_string())
+}
+
+/// Headers for `StreamGenerate` POST requests using an explicit dynamic [`ModelSelection`]
+/// (discovered via `GetUserStatus`) or falling back to [`ModelMode`].
 ///
-/// Explicitly requests `gzip` (avoiding Brotli block buffering for lower streaming TTFT) and
-/// only attaches the Thinking/Pro `x-goog-ext-525001261-jspb` model override when `ModelMode::Thinking`
-/// is selected.
-pub fn build_stream_headers_for_mode(config: &NimjiConfig, mode: ModelMode) -> HeaderMap {
+/// Explicitly requests `gzip` to avoid Brotli block buffering for lower streaming TTFT.
+pub fn build_stream_headers_for_selection(
+    config: &NimjiConfig,
+    selection: Option<&ModelSelection>,
+    fallback_mode: ModelMode,
+) -> HeaderMap {
     let mut map = build_base_headers(config);
     insert_header(&mut map, "accept-encoding", "gzip");
     insert_header(
@@ -111,7 +161,12 @@ pub fn build_stream_headers_for_mode(config: &NimjiConfig, mode: ModelMode) -> H
         "application/x-www-form-urlencoded;charset=UTF-8",
     );
     insert_header(&mut map, "sec-fetch-site", "same-origin");
-    if mode == ModelMode::Thinking {
+
+    if let Some(sel) = selection {
+        if let Some(header_val) = build_ext_525001261_header_value(sel) {
+            insert_header(&mut map, "x-goog-ext-525001261-jspb", &header_val);
+        }
+    } else if fallback_mode == ModelMode::Thinking {
         insert_header(
             &mut map,
             "x-goog-ext-525001261-jspb",
@@ -121,6 +176,7 @@ pub fn build_stream_headers_for_mode(config: &NimjiConfig, mode: ModelMode) -> H
             ),
         );
     }
+
     insert_header(
         &mut map,
         "x-goog-ext-525005358-jspb",
@@ -132,9 +188,27 @@ pub fn build_stream_headers_for_mode(config: &NimjiConfig, mode: ModelMode) -> H
     map
 }
 
+/// Headers for `StreamGenerate` POST requests using a [`ModelMode`] preset.
+pub fn build_stream_headers_for_mode(config: &NimjiConfig, mode: ModelMode) -> HeaderMap {
+    build_stream_headers_for_selection(config, None, mode)
+}
+
 /// Backward-compatible wrapper defaulting to [`ModelMode::Thinking`] header set.
 pub fn build_stream_headers(config: &NimjiConfig) -> HeaderMap {
     build_stream_headers_for_mode(config, ModelMode::Thinking)
+}
+
+/// Headers for `/batchexecute` `GetUserStatus` (`otAQ7b`) model-discovery requests.
+pub fn build_user_status_headers(config: &NimjiConfig) -> HeaderMap {
+    let mut map = build_base_headers(config);
+    insert_header(
+        &mut map,
+        "content-type",
+        "application/x-www-form-urlencoded;charset=UTF-8",
+    );
+    insert_header(&mut map, "sec-fetch-site", "same-origin");
+    insert_header(&mut map, "x-same-domain", "1");
+    map
 }
 
 /// Headers for `/batchexecute` keepalive POST requests.

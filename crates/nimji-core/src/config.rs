@@ -458,6 +458,7 @@ pub fn load_config(
                 "ACCOUNTS_ROTATE_REFERER_PATH",
                 defaults::ROTATE_COOKIES_REFERER_PATH,
             ),
+            user_status_rpc_id: pick(&env, "USER_STATUS_RPC", defaults::USER_STATUS_RPC),
             upload_push_id: pick(&env, "UPLOAD_PUSH_ID", defaults::UPLOAD_PUSH_ID),
             upload_tenant_id: pick(&env, "UPLOAD_TENANT_ID", defaults::UPLOAD_TENANT_ID),
             image_fallback_user_agent: pick(
@@ -555,6 +556,11 @@ pub fn load_config(
                 &env,
                 "KEEPALIVE_TIMEOUT_MS",
                 defaults::KEEPALIVE_TIMEOUT_MS,
+            ),
+            models_cache_ttl_ms: pick_u64(
+                &env,
+                "MODELS_CACHE_TTL_MS",
+                defaults::MODELS_CACHE_TTL_MS,
             ),
             upload_start_timeout_ms: pick_u64(
                 &env,

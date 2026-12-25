@@ -33,6 +33,7 @@ pub const CLIENT_DATA: &str = "CKmdygEIlKHLAQiFoM0BCLG+zwEYv6nKARj0ss8BGPW0zwE="
 pub const SESSION_FINGERPRINT: &str = "5bf011840784117a";
 pub const EXT_525001261_TAIL: u64 = 1;
 pub const KEEPALIVE_RPC: &str = "aPya6c";
+pub const USER_STATUS_RPC: &str = "otAQ7b";
 pub const UPLOAD_PUSH_ID: &str = "feeds/mcudyrk2a4khkz";
 pub const UPLOAD_TENANT_ID: &str = "bard-storage";
 pub const IMAGE_FALLBACK_USER_AGENT: &str =
@@ -54,6 +55,7 @@ pub const TCP_KEEPALIVE_MS: u64 = 30_000;
 pub const AUTH_PROBE_TIMEOUT_MS: u64 = 20_000;
 pub const ROTATE_COOKIES_TIMEOUT_MS: u64 = 15_000;
 pub const KEEPALIVE_TIMEOUT_MS: u64 = 45_000;
+pub const MODELS_CACHE_TTL_MS: u64 = 300_000;
 pub const UPLOAD_START_TIMEOUT_MS: u64 = 30_000;
 pub const UPLOAD_FINALIZE_TIMEOUT_MS: u64 = 60_000;
 pub const IMAGE_DOWNLOAD_TIMEOUT_MS: u64 = 8_000;

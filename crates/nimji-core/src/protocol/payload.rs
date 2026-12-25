@@ -16,10 +16,10 @@ pub fn build_stream_generate_url(config: &NimjiConfig) -> String {
     format!("{}?{query}", config.endpoints.stream_generate_base_url())
 }
 
-/// Builds the full `/batchexecute` keepalive URL with query parameters.
-pub fn build_batchexecute_url(config: &NimjiConfig) -> String {
+/// Builds a `/batchexecute` URL for an arbitrary Gemini Web `rpc_id`.
+pub fn build_rpc_batchexecute_url(config: &NimjiConfig, rpc_id: &str) -> String {
     let query = form_urlencoded::Serializer::new(String::new())
-        .append_pair("rpcids", &config.keepalive.rpc_id)
+        .append_pair("rpcids", rpc_id)
         .append_pair("source-path", &config.context.source_path)
         .append_pair("bl", &config.context.bl_param)
         .append_pair("f.sid", &config.auth.f_sid)
@@ -28,6 +28,11 @@ pub fn build_batchexecute_url(config: &NimjiConfig) -> String {
         .append_pair("rt", "c")
         .finish();
     format!("{}?{query}", config.endpoints.batchexecute_base_url())
+}
+
+/// Builds the full `/batchexecute` keepalive URL with query parameters.
+pub fn build_batchexecute_url(config: &NimjiConfig) -> String {
+    build_rpc_batchexecute_url(config, &config.keepalive.rpc_id)
 }
 
 /// Builds the URL-encoded `f.req` + `at` body for a `StreamGenerate` POST.
@@ -164,6 +169,16 @@ pub fn build_stream_payload(
 
     let encoded = form_urlencoded::Serializer::new(String::new())
         .append_pair("f.req", &outer_json)
+        .append_pair("at", &config.auth.at_token)
+        .finish();
+    format!("{encoded}&")
+}
+
+/// Builds a URL-encoded `f.req` + `at` body for an arbitrary `/batchexecute` RPC.
+pub fn build_rpc_batchexecute_body(config: &NimjiConfig, rpc_id: &str, inner_json: &str) -> String {
+    let f_req_value = json!([[[rpc_id, inner_json, null, "generic"]]]).to_string();
+    let encoded = form_urlencoded::Serializer::new(String::new())
+        .append_pair("f.req", &f_req_value)
         .append_pair("at", &config.auth.at_token)
         .finish();
     format!("{encoded}&")

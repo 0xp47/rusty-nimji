@@ -1,20 +1,21 @@
 use nimji_core::config::{load_config, parse_env_file, strip_json_comments, validate_config};
 use nimji_core::error::redact_error_body;
 use nimji_core::images::infer_mime_type;
+use nimji_core::models::parse_user_status_models;
 use nimji_core::parser::{
     extract_response, extract_stream_frame_deltas, is_signed_out_image_gen_refusal,
     sort_stable_google_image_urls,
 };
 use nimji_core::protocol::headers::{
-    build_stream_headers_for_mode, chrome_major_from_full_version, filter_google_dot_com_cookies,
-    merge_cookie_header,
+    build_ext_525001261_header_value, build_stream_headers_for_mode,
+    chrome_major_from_full_version, filter_google_dot_com_cookies, merge_cookie_header,
 };
 use nimji_core::protocol::payload::{
     build_batchexecute_body, build_batchexecute_url, build_stream_generate_url,
     build_stream_payload,
 };
 use nimji_core::protocol::stream::{IncrementalStreamParser, parse_stream_chunks};
-use nimji_core::{ConversationState, ImageAttachment, ModelMode, SessionManager};
+use nimji_core::{ConversationState, ImageAttachment, ModelMode, ModelSelection, SessionManager};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -214,6 +215,375 @@ fn incremental_stream_parser_handles_split_utf8_and_fast_frame_deltas() {
     let (thought, text) = extract_stream_frame_deltas(&frames[1]);
     assert_eq!(thought.as_deref(), Some("Checking speed…"));
     assert_eq!(text.as_deref(), Some("Hello — fast 🚀"));
+}
+
+#[test]
+fn user_status_parser_filters_locked_and_non_chat_models_and_encodes_routing_header() {
+    // Build a realistic signed-in GetUserStatus (`otAQ7b`) payload mirroring Gemini Web:
+    // Auto (unlocked), Everyday help / Helium (unlocked + New), Deeper analysis / Neon (unlocked),
+    // Code & complex work / Carbon (LOCKED via e[14] upsell gate), plus a Task-only entry (d[3]=[2]).
+    let mut inner = vec![Value::Null; 25];
+    inner[14] = json!(1000); // AVAILABLE (signed in)
+    inner[15] = json!([
+        [
+            "cf41b0e0dd7d53e5",
+            "Auto",
+            "Adapts to your needs",
+            [],
+            1,
+            null,
+            [],
+            false,
+            "",
+            1,
+            "Auto",
+            "Auto",
+            "Adapts to your needs",
+            null,
+            null,
+            false,
+            "",
+            6
+        ],
+        [
+            "56fdd199312815e2",
+            "Helium",
+            "Everyday help",
+            [],
+            1,
+            null,
+            [],
+            false,
+            "",
+            1,
+            "Helium",
+            "Everyday help",
+            "Helium",
+            null,
+            null,
+            true,
+            "New",
+            1
+        ],
+        [
+            "5bf011840784117a",
+            "Neon",
+            "Deeper analysis",
+            [],
+            2,
+            null,
+            [],
+            false,
+            "",
+            1,
+            "Neon",
+            "Deeper analysis",
+            "Neon",
+            null,
+            null,
+            false,
+            "",
+            3
+        ]
+    ]);
+    inner[17] = json!([2, 201]); // capability 201 enables policy list in inner[24]
+    inner[24] = json!([
+        "neon_launch_signed_in_policy",
+        [
+            [
+                [
+                    "",
+                    6,
+                    false,
+                    null,
+                    "Auto",
+                    "Adapts to your needs",
+                    null,
+                    false,
+                    null,
+                    null,
+                    false,
+                    null,
+                    "Auto",
+                    [],
+                    null,
+                    1
+                ],
+                null,
+                1,
+                [1]
+            ],
+            [
+                [
+                    "",
+                    1,
+                    false,
+                    null,
+                    "Helium",
+                    "Helium",
+                    null,
+                    false,
+                    null,
+                    "New",
+                    true,
+                    "New",
+                    "Everyday help",
+                    [],
+                    null,
+                    2
+                ],
+                null,
+                1,
+                [1]
+            ],
+            [
+                [
+                    "",
+                    3,
+                    false,
+                    null,
+                    "Neon",
+                    "Neon",
+                    null,
+                    false,
+                    null,
+                    null,
+                    false,
+                    null,
+                    "Deeper analysis",
+                    [],
+                    null,
+                    2
+                ],
+                null,
+                2,
+                [1]
+            ],
+            [
+                [
+                    "",
+                    8,
+                    false,
+                    "gemini-4-carbon",
+                    "Carbon",
+                    "Carbon",
+                    null,
+                    false,
+                    null,
+                    null,
+                    false,
+                    null,
+                    "Code & complex work",
+                    [],
+                    [1, "chrome_chai_upsell"],
+                    2
+                ],
+                null,
+                2,
+                [1]
+            ],
+            [
+                [
+                    "",
+                    7,
+                    false,
+                    null,
+                    "TaskOnly",
+                    "Task agent",
+                    null,
+                    false,
+                    null,
+                    null,
+                    false,
+                    null,
+                    "Task only",
+                    [],
+                    null,
+                    1
+                ],
+                null,
+                1,
+                [2]
+            ]
+        ]
+    ]);
+
+    let frame = json!([["wrb.fr", "otAQ7b", Value::Array(inner).to_string()]]).to_string();
+    let raw = format!(")]}}'\n{}\n{}", frame.len(), frame);
+
+    let catalog = parse_user_status_models(&raw, "otAQ7b").expect("valid signed-in catalog");
+    assert!(catalog.signed_in);
+    assert_eq!(catalog.account_status, "AVAILABLE");
+    assert_eq!(catalog.locked_count, 1);
+    assert_eq!(catalog.models.len(), 3);
+
+    // Locked Carbon & Task-only entry must be absent
+    assert!(!catalog.models.iter().any(|m| m.short_name == "Carbon"));
+    assert!(!catalog.models.iter().any(|m| m.short_name == "TaskOnly"));
+
+    assert_eq!(catalog.models[0].title, "Auto");
+    assert_eq!(
+        catalog.models[0].mode_id.as_deref(),
+        Some("cf41b0e0dd7d53e5")
+    );
+    assert!(catalog.models[0].is_default);
+
+    assert_eq!(catalog.models[1].title, "Everyday help");
+    assert_eq!(catalog.models[1].short_name, "Helium");
+    assert_eq!(catalog.models[1].badge.as_deref(), Some("New"));
+    assert_eq!(
+        catalog.models[1].mode_id.as_deref(),
+        Some("56fdd199312815e2")
+    );
+
+    assert_eq!(catalog.models[2].title, "Deeper analysis");
+    assert_eq!(catalog.models[2].short_name, "Neon");
+    assert_eq!(catalog.models[2].thinking_level, Some(2));
+
+    // Verify compact JSPB encoding for Neon selection
+    let sel = catalog.models[2].to_selection();
+    let encoded = build_ext_525001261_header_value(&sel).expect("non-empty jspb");
+    let arr: Value = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(arr[0], json!(1));
+    assert_eq!(arr[4], json!("5bf011840784117a"));
+    assert_eq!(arr[14], json!(3));
+    assert_eq!(arr[15], json!(2));
+
+    // Verify mode_variant_id sits at field 25 (index 24)
+    let variant_sel = ModelSelection {
+        mode_category: Some(8),
+        mode_variant_id: Some("gemini-4-carbon".into()),
+        ..Default::default()
+    };
+    let encoded_v = build_ext_525001261_header_value(&variant_sel).unwrap();
+    let arr_v: Value = serde_json::from_str(&encoded_v).unwrap();
+    assert_eq!(arr_v[14], json!(8));
+    assert_eq!(arr_v[24], json!("gemini-4-carbon"));
+
+    // Signed-out session (1016): only Auto (backed by core L_) remains unlocked
+    let mut guest = vec![Value::Null; 25];
+    guest[14] = json!(1016);
+    guest[15] = json!([[
+        "cf41b0e0dd7d53e5",
+        "Auto",
+        "Adapts to your needs",
+        [],
+        1,
+        null,
+        [],
+        false,
+        "",
+        1,
+        "Auto",
+        "Auto",
+        "Adapts to your needs",
+        null,
+        null,
+        false,
+        "",
+        6
+    ]]);
+    guest[17] = json!([2, 201]);
+    guest[24] = json!([
+        "neon_launch_signed_out_helium_policy",
+        [
+            [
+                [
+                    "",
+                    6,
+                    false,
+                    null,
+                    "Auto",
+                    "Adapts to your needs",
+                    null,
+                    false,
+                    null,
+                    null,
+                    false,
+                    null,
+                    "Auto",
+                    [],
+                    null,
+                    1
+                ],
+                null,
+                1
+            ],
+            [
+                [
+                    "",
+                    1,
+                    false,
+                    null,
+                    "Helium",
+                    "Helium",
+                    null,
+                    false,
+                    null,
+                    null,
+                    false,
+                    null,
+                    "Everyday help",
+                    [],
+                    null,
+                    2
+                ],
+                null,
+                1
+            ],
+            [
+                [
+                    "",
+                    3,
+                    false,
+                    null,
+                    "Neon",
+                    "Neon",
+                    null,
+                    false,
+                    null,
+                    null,
+                    false,
+                    null,
+                    "Deeper analysis",
+                    [],
+                    null,
+                    2
+                ],
+                null,
+                1
+            ],
+            [
+                [
+                    "",
+                    8,
+                    false,
+                    null,
+                    "Carbon",
+                    "Carbon",
+                    null,
+                    false,
+                    null,
+                    null,
+                    false,
+                    null,
+                    "Code & complex work",
+                    [],
+                    null,
+                    2
+                ],
+                null,
+                1
+            ]
+        ]
+    ]);
+    let guest_frame = json!([["wrb.fr", "otAQ7b", Value::Array(guest).to_string()]]).to_string();
+    let guest_raw = format!(")]}}'\n{}\n{}", guest_frame.len(), guest_frame);
+    let guest_cat = parse_user_status_models(&guest_raw, "otAQ7b").expect("guest catalog");
+    assert!(!guest_cat.signed_in);
+    assert_eq!(guest_cat.models.len(), 1);
+    assert_eq!(guest_cat.models[0].title, "Auto");
+    assert_eq!(guest_cat.locked_count, 3);
 }
 
 #[test]

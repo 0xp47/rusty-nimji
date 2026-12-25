@@ -580,31 +580,165 @@
         font-size: 13.5px;
       }
 
-      .model-tabs {
-        display: inline-flex;
-        background: var(--bg);
-        border: 1px solid var(--border);
-        border-radius: 8px;
-        padding: 2px;
-        gap: 2px;
+      .toolbar-right {
+        display: flex;
+        align-items: center;
+        gap: 8px;
       }
 
-      .model-btn {
+      .model-picker {
+        position: relative;
+      }
+
+      .model-trigger {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        border: 1px solid var(--border);
+        background: var(--bg);
+        color: var(--ink);
+        font-family: inherit;
+        font-size: 12.5px;
+        font-weight: 600;
+        padding: 6px 11px;
+        border-radius: 999px;
+        cursor: pointer;
+        transition: border-color 140ms ease, background-color 140ms ease;
+      }
+
+      .model-trigger:hover {
+        border-color: var(--border-strong);
+        background: var(--surface-muted);
+      }
+
+      .model-trigger-caret {
+        font-size: 10px;
+        color: var(--ink-muted);
+        transition: transform 160ms ease;
+      }
+
+      .model-picker.open .model-trigger-caret {
+        transform: rotate(180deg);
+      }
+
+      .model-menu {
+        position: absolute;
+        right: 0;
+        bottom: calc(100% + 8px);
+        width: 276px;
+        max-width: calc(100vw - 32px);
+        background: var(--surface);
+        border: 1px solid var(--border-strong);
+        border-radius: 13px;
+        box-shadow: 0 14px 36px rgba(15, 23, 42, 0.14);
+        padding: 6px;
+        z-index: 45;
+      }
+
+      .model-menu-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 6px 10px 6px;
+        border-bottom: 1px solid var(--border);
+        margin-bottom: 4px;
+      }
+
+      .model-menu-title {
+        font-size: 11.5px;
+        font-weight: 600;
+        color: var(--ink-muted);
+      }
+
+      .model-refresh-btn {
         border: none;
         background: transparent;
-        color: var(--ink-secondary);
+        color: var(--accent);
         font-family: inherit;
-        font-size: 12px;
+        font-size: 11.5px;
         font-weight: 600;
-        padding: 5px 9px;
-        border-radius: 6px;
         cursor: pointer;
+        padding: 2px 5px;
+        border-radius: 5px;
       }
 
-      .model-btn.active {
-        background: var(--surface);
+      .model-refresh-btn:hover {
+        background: var(--accent-soft);
+      }
+
+      .model-option {
+        width: 100%;
+        border: none;
+        background: transparent;
         color: var(--ink);
-        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+        font-family: inherit;
+        text-align: left;
+        display: grid;
+        grid-template-columns: 18px minmax(0, 1fr) auto;
+        align-items: center;
+        gap: 8px;
+        padding: 9px 10px;
+        border-radius: 9px;
+        cursor: pointer;
+        transition: background-color 120ms ease;
+      }
+
+      .model-option:hover {
+        background: var(--bg);
+      }
+
+      .model-option.active {
+        background: var(--accent-soft);
+      }
+
+      .model-check {
+        font-size: 13px;
+        font-weight: 700;
+        color: var(--accent);
+        text-align: center;
+      }
+
+      .model-option-main {
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 1px;
+      }
+
+      .model-option-title {
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--ink);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .model-option-sub {
+        font-size: 12px;
+        color: var(--ink-muted);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .model-badge {
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--accent);
+        background: var(--accent-soft);
+        border: 1px solid var(--accent-border);
+        border-radius: 999px;
+        padding: 1px 7px;
+      }
+
+      .model-menu-foot {
+        margin-top: 4px;
+        padding: 7px 10px 4px;
+        border-top: 1px solid var(--border);
+        font-size: 11.5px;
+        color: var(--ink-muted);
+        line-height: 1.4;
       }
 
       .md-body code.inline-code {
@@ -1150,15 +1284,34 @@
                   <button type="button" class="mode-btn" data-mode="generate">Generate Image</button>
                   <button type="button" class="mode-btn" data-mode="search">Image Search</button>
                 </div>
-                <div class="model-tabs" id="modelTabs" role="tablist" title="Gemini speed vs deeper reasoning">
-                  <button type="button" class="model-btn active" data-model="fast">Fast</button>
-                  <button type="button" class="model-btn" data-model="thinking">Thinking</button>
-                </div>
                 <button type="button" class="attach-btn" id="attachBtn">+ Image</button>
                 <input type="file" id="fileInput" accept="image/*" class="hidden" />
               </div>
 
-              <button type="button" class="send-btn" id="sendBtn">Send</button>
+              <div class="toolbar-right">
+                <div class="model-picker" id="modelPicker">
+                  <button
+                    type="button"
+                    class="model-trigger"
+                    id="modelTrigger"
+                    aria-haspopup="listbox"
+                    aria-expanded="false"
+                    title="Select available Gemini model"
+                  >
+                    <span id="modelTriggerLabel">Auto</span>
+                    <span class="model-trigger-caret">▾</span>
+                  </button>
+                  <div class="model-menu hidden" id="modelMenu" role="listbox">
+                    <div class="model-menu-head">
+                      <span class="model-menu-title">Available models</span>
+                      <button type="button" class="model-refresh-btn" id="refreshModelsBtn">Refresh</button>
+                    </div>
+                    <div id="modelMenuList"></div>
+                    <div class="model-menu-foot hidden" id="modelMenuFoot"></div>
+                  </div>
+                </div>
+                <button type="button" class="send-btn" id="sendBtn">Send</button>
+              </div>
             </div>
           </div>
         </div>
@@ -1247,7 +1400,9 @@
         let conversations = loadConversations();
         let activeConvId = conversations[0]?.id || createConversation().id;
         let currentMode = "chat";
-        let currentModel = localStorage.getItem("nimji_workspace_model_v1") === "thinking" ? "thinking" : "fast";
+        let availableModels = [];
+        let modelsMeta = { signedIn: true, lockedCount: 0, loaded: false };
+        let selectedModelId = localStorage.getItem("nimji_workspace_model_id_v2") || "";
         let pendingFile = null; // { file, previewUrl, metaText }
         let activeController = null;
 
@@ -1677,15 +1832,127 @@
           $("modeIndicator").textContent = MODE_META[currentMode].endpoint;
           $("promptInput").placeholder = MODE_META[currentMode].placeholder;
           $("attachBtn").classList.toggle("hidden", currentMode !== "chat");
-          $("modelTabs").classList.toggle("hidden", currentMode !== "chat");
+          $("modelPicker").classList.toggle("hidden", currentMode !== "chat");
+          closeModelMenu();
         }
 
-        function setModel(model) {
-          currentModel = model === "thinking" ? "thinking" : "fast";
-          localStorage.setItem("nimji_workspace_model_v1", currentModel);
-          $("modelTabs")
-            .querySelectorAll(".model-btn")
-            .forEach((b) => b.classList.toggle("active", b.dataset.model === currentModel));
+        function getSelectedModel() {
+          return (
+            availableModels.find((m) => m.id === selectedModelId) ||
+            availableModels.find((m) => m.is_default) ||
+            availableModels[0] ||
+            null
+          );
+        }
+
+        function setModelMenuOpen(open) {
+          $("modelPicker").classList.toggle("open", open);
+          $("modelMenu").classList.toggle("hidden", !open);
+          $("modelTrigger").setAttribute("aria-expanded", open ? "true" : "false");
+        }
+
+        function closeModelMenu() {
+          setModelMenuOpen(false);
+        }
+
+        function selectModel(modelId) {
+          selectedModelId = modelId || "";
+          if (selectedModelId) {
+            localStorage.setItem("nimji_workspace_model_id_v2", selectedModelId);
+          }
+          renderModelPicker();
+          closeModelMenu();
+        }
+
+        function renderModelPicker() {
+          const active = getSelectedModel();
+          $("modelTriggerLabel").textContent = active
+            ? active.short_name || active.title
+            : "Auto";
+
+          const list = $("modelMenuList");
+          if (availableModels.length === 0) {
+            list.innerHTML = `<div class="model-menu-foot" style="border-top:none;margin-top:0;">${
+              modelsMeta.loaded
+                ? "No unlocked models reported yet."
+                : "Loading available models..."
+            }</div>`;
+          } else {
+            list.innerHTML = availableModels
+              .map((m) => {
+                const isAct = active && m.id === active.id;
+                const badgeHtml = m.badge
+                  ? `<span class="model-badge">${escapeHtml(m.badge)}</span>`
+                  : "<span></span>";
+                const subText =
+                  m.subtitle && m.subtitle !== m.title
+                    ? m.subtitle
+                    : m.short_name && m.short_name !== m.title
+                      ? m.short_name
+                      : "";
+                return `
+                  <button
+                    type="button"
+                    class="model-option ${isAct ? "active" : ""}"
+                    role="option"
+                    aria-selected="${isAct ? "true" : "false"}"
+                    data-model-id="${escapeHtml(m.id)}"
+                  >
+                    <span class="model-check">${isAct ? "✓" : ""}</span>
+                    <span class="model-option-main">
+                      <span class="model-option-title">${escapeHtml(m.title)}</span>
+                      ${subText ? `<span class="model-option-sub">${escapeHtml(subText)}</span>` : ""}
+                    </span>
+                    ${badgeHtml}
+                  </button>
+                `;
+              })
+              .join("");
+          }
+
+          const foot = $("modelMenuFoot");
+          if (!modelsMeta.signedIn) {
+            foot.textContent = "Sync signed-in cookies in the extension to unlock all account models.";
+            foot.classList.remove("hidden");
+          } else {
+            foot.classList.add("hidden");
+          }
+        }
+
+        async function loadAvailableModels(forceRefresh = false) {
+          const refreshBtn = $("refreshModelsBtn");
+          refreshBtn.textContent = "...";
+          try {
+            const url = `${settings.apiUrl}/api/v1/models${forceRefresh ? "?refresh=true" : ""}`;
+            const res = await fetch(url, { headers: authHeaders() });
+            const json = await res.json().catch(() => null);
+            if (!res.ok || !json?.ok || !Array.isArray(json.data?.models)) {
+              modelsMeta.loaded = true;
+              renderModelPicker();
+              return;
+            }
+            // Strictly keep only unlocked models returned by the server
+            availableModels = json.data.models.filter((m) => !m.locked);
+            modelsMeta = {
+              signedIn: Boolean(json.data.signed_in),
+              lockedCount: Number(json.data.locked_count || 0),
+              loaded: true,
+            };
+
+            if (!availableModels.some((m) => m.id === selectedModelId)) {
+              selectedModelId =
+                json.data.default_model_id || availableModels[0]?.id || "";
+              if (selectedModelId) {
+                localStorage.setItem("nimji_workspace_model_id_v2", selectedModelId);
+              }
+            }
+            renderModelPicker();
+          } catch {
+            modelsMeta.loaded = true;
+            renderModelPicker();
+          } finally {
+            refreshBtn.textContent = "Refresh";
+          }
         }
 
         async function optimizeImageForUpload(file) {
@@ -1898,6 +2165,10 @@
           activeController = new AbortController();
           setBusy(true);
 
+          const activeModelObj = getSelectedModel();
+          let usedModelLabel = activeModelObj
+            ? activeModelObj.short_name || activeModelObj.title
+            : "Auto";
           const started = performance.now();
           let firstTokenMs = null;
           const timerId = window.setInterval(() => {
@@ -1910,9 +2181,7 @@
                   ? `Searching images… ${secs}s`
                   : botMsg.thought
                     ? `Reasoning… ${secs}s`
-                    : currentModel === "fast"
-                      ? `Responding… ${secs}s`
-                      : `Thinking… ${secs}s`;
+                    : `${usedModelLabel}… ${secs}s`;
             scheduleBotPatch();
           }, 250);
 
@@ -1954,16 +2223,20 @@
                 clearAttachment();
               }
 
+              const chatPayload = {
+                session_id: conv.id,
+                prompt: prompt || "Describe this image.",
+                include_images: false,
+                image_attachment: imageAttachment,
+              };
+              if (activeModelObj?.id) {
+                chatPayload.model = activeModelObj.id;
+              }
+
               const res = await fetch(`${settings.apiUrl}/api/v1/chat/stream`, {
                 method: "POST",
                 headers: authHeaders({ "Content-Type": "application/json" }),
-                body: JSON.stringify({
-                  session_id: conv.id,
-                  prompt: prompt || "Describe this image.",
-                  model: currentModel,
-                  include_images: false,
-                  image_attachment: imageAttachment,
-                }),
+                body: JSON.stringify(chatPayload),
                 signal: activeController.signal,
               });
 
@@ -1988,8 +2261,9 @@
                 const payload = JSON.parse(dataParts.join("\n"));
 
                 if (ev === "ready") {
+                  if (payload.model_label) usedModelLabel = payload.model_label;
                   if (!botMsg.text && !botMsg.thought) {
-                    botMsg.statusText = currentModel === "fast" ? "Responding…" : "Thinking…";
+                    botMsg.statusText = `${usedModelLabel}…`;
                     scheduleBotPatch();
                   }
                 } else if (ev === "thought") {
@@ -2000,6 +2274,7 @@
                   botMsg.text += payload.delta || "";
                   scheduleBotPatch();
                 } else if (ev === "done") {
+                  if (payload.model_label) usedModelLabel = payload.model_label;
                   if (!botMsg.text && payload.text) botMsg.text = payload.text;
                   if (!botMsg.thought && payload.thought) botMsg.thought = payload.thought;
                   botMsg.sources = payload.sources || [];
@@ -2028,7 +2303,7 @@
             if (currentMode === "chat") {
               const ttftPart =
                 firstTokenMs !== null ? `TTFT ${(firstTokenMs / 1000).toFixed(1)}s · ` : "";
-              botMsg.elapsedLabel = `${ttftPart}${totalSec}s · ${currentModel}`;
+              botMsg.elapsedLabel = `${ttftPart}${totalSec}s · ${usedModelLabel}`;
             } else {
               botMsg.elapsedLabel = `${totalSec}s`;
             }
@@ -2108,9 +2383,31 @@
             if (btn) setMode(btn.dataset.mode);
           });
 
-          $("modelTabs").addEventListener("click", (e) => {
-            const btn = e.target.closest(".model-btn");
-            if (btn) setModel(btn.dataset.model);
+          $("modelTrigger").addEventListener("click", (e) => {
+            e.stopPropagation();
+            const isOpen = $("modelPicker").classList.contains("open");
+            setModelMenuOpen(!isOpen);
+            if (!isOpen && !modelsMeta.loaded) {
+              void loadAvailableModels(false);
+            }
+          });
+
+          $("modelMenuList").addEventListener("click", (e) => {
+            const opt = e.target.closest("[data-model-id]");
+            if (opt) selectModel(opt.getAttribute("data-model-id"));
+          });
+
+          $("refreshModelsBtn").addEventListener("click", (e) => {
+            e.stopPropagation();
+            void loadAvailableModels(true);
+          });
+
+          document.addEventListener("click", (e) => {
+            if (!e.target.closest("#modelPicker")) closeModelMenu();
+          });
+
+          document.addEventListener("keydown", (e) => {
+            if (e.key === "Escape") closeModelMenu();
           });
 
           $("attachBtn").addEventListener("click", () => $("fileInput").click());
@@ -2189,6 +2486,7 @@
             settings.apiKey = $("apiKeyInput").value.trim();
             saveSettings();
             await checkConnection();
+            void loadAvailableModels(true);
             $("settingsModal").classList.add("hidden");
           });
 
@@ -2198,10 +2496,11 @@
         function init() {
           renderSidebar();
           renderMessages();
-          setModel(currentModel);
+          renderModelPicker();
           setMode("chat");
           setupEvents();
           void checkConnection();
+          void loadAvailableModels(false);
           $("promptInput").focus();
         }
 

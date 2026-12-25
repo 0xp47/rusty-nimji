@@ -8,8 +8,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use nimji_core::{
-    ConversationState, GenerateOptions, GroundingSource, ImageAttachment, ModelMode, StreamDelta,
-    StreamMeta,
+    ConversationState, GenerateOptions, GroundingSource, ImageAttachment, StreamDelta, StreamMeta,
 };
 use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
@@ -40,9 +39,10 @@ pub struct ChatRequest {
     pub prompt: String,
     #[serde(default)]
     pub session_id: Option<String>,
-    /// Model speed tier: `"fast"` (default, lowest TTFT) or `"thinking"` (deeper reasoning).
+    /// Optional model identifier from `GET /api/v1/models` (or alias `"auto"`, `"fast"`, `"thinking"`).
+    /// Locked or unavailable models are rejected with `400 BAD_REQUEST`.
     #[serde(default)]
-    pub model: ModelMode,
+    pub model: Option<String>,
     #[serde(default = "default_true")]
     pub include_images: bool,
     #[serde(default)]
@@ -63,6 +63,10 @@ fn default_true() -> bool {
 #[derive(Debug, Serialize)]
 pub struct ChatResponse {
     pub session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_label: Option<String>,
     pub text: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thought: Option<String>,
@@ -147,11 +151,13 @@ pub async fn chat(
         .map(ToOwned::to_owned)
         .unwrap_or_else(|| Uuid::new_v4().to_string());
 
+    let resolved_model = state.client.resolve_model(req.model.as_deref()).await?;
     let attachment = resolve_attachment(&state, &req).await?;
     let prev_conv = state.sessions.get(&session_id).await;
 
     let mut opts = GenerateOptions::new(prompt);
-    opts.model = req.model;
+    opts.model = resolved_model.mode;
+    opts.model_selection = resolved_model.selection;
     opts.include_images = req.include_images;
     opts.save_images = false;
     opts.image_attachment = attachment;
@@ -164,6 +170,8 @@ pub async fn chat(
 
     Ok(ApiOk::new(ChatResponse {
         session_id,
+        model: Some(resolved_model.id),
+        model_label: Some(resolved_model.label),
         text: result.text,
         thought: result.thought,
         image_urls: result.image_urls,
@@ -198,6 +206,7 @@ pub async fn chat_stream(
         .map(ToOwned::to_owned)
         .unwrap_or_else(|| Uuid::new_v4().to_string());
 
+    let resolved_model = state.client.resolve_model(req.model.as_deref()).await?;
     let attachment = resolve_attachment(&state, &req).await?;
     let prev_conv = state.sessions.get(&session_id).await;
 
@@ -207,7 +216,8 @@ pub async fn chat_stream(
     // Flush SSE response headers immediately through reverse proxies / CDNs before upstream starts.
     let ready_payload = serde_json::json!({
         "session_id": session_id,
-        "model": req.model,
+        "model": resolved_model.id,
+        "model_label": resolved_model.label,
     })
     .to_string();
     let _ = sse_tx.send(Event::default().event("ready").data(ready_payload));
@@ -229,13 +239,13 @@ pub async fn chat_stream(
         }
     });
 
-    let model = req.model;
     let include_images = req.include_images;
     let state_clone = state.clone();
     tokio::spawn(async move {
         let _active_guard = ActiveStreamGuard::new(Arc::clone(&state_clone.telemetry));
         let mut opts = GenerateOptions::new(prompt);
-        opts.model = model;
+        opts.model = resolved_model.mode;
+        opts.model_selection = resolved_model.selection;
         opts.include_images = include_images;
         opts.save_images = false;
         opts.image_attachment = attachment;
@@ -259,6 +269,8 @@ pub async fn chat_stream(
                     .await;
                 let done_payload = ChatResponse {
                     session_id,
+                    model: Some(resolved_model.id),
+                    model_label: Some(resolved_model.label),
                     text: result.text,
                     thought: result.thought,
                     image_urls: result.image_urls,

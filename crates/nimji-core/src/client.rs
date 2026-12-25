@@ -2,18 +2,19 @@ use crate::auth::{check_gemini_session_auth, rotate_google_cookies, run_batchexe
 use crate::config::{random_req_id, validate_config};
 use crate::error::{NimjiError, Result, redact_error_body};
 use crate::images::{download_images, upgrade_gg_dl_urls, upload_image_bytes, upload_image_file};
+use crate::models::fetch_available_models;
 use crate::parser::{
     extract_response, extract_stream_frame_deltas, is_signed_out_image_gen_refusal,
     sort_stable_google_image_urls,
 };
 use crate::protocol::headers::{
-    build_stream_headers_for_mode, extract_set_cookies, merge_cookie_header,
+    build_stream_headers_for_selection, extract_set_cookies, merge_cookie_header,
 };
 use crate::protocol::payload::{build_stream_generate_url, build_stream_payload};
 use crate::protocol::stream::{IncrementalStreamParser, parse_stream_chunks};
 use crate::types::{
-    ConversationState, GenerateOptions, GenerateResult, ImageAttachment, NimjiAuth, NimjiConfig,
-    SessionAuthStatus, StreamMeta,
+    ConversationState, GenerateOptions, GenerateResult, ImageAttachment, ModelCatalog, ModelMode,
+    ModelSelection, NimjiAuth, NimjiConfig, SessionAuthStatus, StreamMeta,
 };
 use futures_util::StreamExt;
 use reqwest::header::CONTENT_TYPE;
@@ -31,6 +32,15 @@ pub enum StreamDelta {
     Token(String),
 }
 
+/// Resolved model target validated against the active account's unlocked Gemini models.
+#[derive(Debug, Clone)]
+pub struct ResolvedModel {
+    pub id: String,
+    pub label: String,
+    pub mode: ModelMode,
+    pub selection: Option<ModelSelection>,
+}
+
 struct ActiveSession {
     auth: NimjiAuth,
     bl_param: String,
@@ -38,11 +48,12 @@ struct ActiveSession {
 
 /// Async, thread-safe Gemini web `StreamGenerate` client with persistent HTTP pooling,
 /// automatic `Set-Cookie` / `RotateCookies` refreshing, prefix-checked token & thought streaming,
-/// multimodal upload, and host-scoped `=s0` image downloads.
+/// multimodal upload, live model catalog discovery, and host-scoped `=s0` image downloads.
 #[derive(Clone)]
 pub struct NimjiClient {
     base_config: Arc<NimjiConfig>,
     active: Arc<RwLock<ActiveSession>>,
+    models_cache: Arc<RwLock<Option<(Instant, ModelCatalog)>>>,
     /// Persistent pooled client for `StreamGenerate`, `batchexecute`, `RotateCookies`, uploads.
     http: reqwest::Client,
     /// Separate client with redirects disabled so image downloads enforce per-host cookie scoping.
@@ -90,6 +101,7 @@ impl NimjiClient {
         Ok(Self {
             base_config: Arc::new(config),
             active: Arc::new(RwLock::new(active)),
+            models_cache: Arc::new(RwLock::new(None)),
             http,
             no_redirect_http,
         })
@@ -176,6 +188,8 @@ impl NimjiClient {
                 guard.bl_param = bl.clone();
             }
         }
+        drop(guard);
+        *self.models_cache.write().await = None;
         status
     }
 
@@ -200,8 +214,166 @@ impl NimjiClient {
                 guard.bl_param = bl;
             }
         }
+        *self.models_cache.write().await = None;
 
         Ok(self.refresh_session().await)
+    }
+
+    /// Fetches the live list of **unlocked / available** Gemini Web models for this account
+    /// (`GetUserStatus` / `otAQ7b`), caching the result for `runtime.models_cache_ttl_ms`.
+    pub async fn list_models(&self, force_refresh: bool) -> Result<ModelCatalog> {
+        let ttl = Duration::from_millis(self.base_config.runtime.models_cache_ttl_ms);
+        if !force_refresh {
+            let guard = self.models_cache.read().await;
+            if let Some((fetched_at, ref catalog)) = *guard
+                && fetched_at.elapsed() < ttl
+            {
+                return Ok(catalog.clone());
+            }
+        }
+
+        let cfg = self.snapshot_config().await;
+        validate_config(&cfg)?;
+
+        let mut fetched = fetch_available_models(&self.http, &cfg).await?;
+        self.merge_incoming_cookies(&fetched.set_cookies).await;
+
+        if !fetched.catalog.signed_in {
+            let refreshed = self.refresh_session().await;
+            if refreshed.signed_in {
+                let fresh_cfg = self.snapshot_config().await;
+                if let Ok(retried) = fetch_available_models(&self.http, &fresh_cfg).await {
+                    self.merge_incoming_cookies(&retried.set_cookies).await;
+                    fetched = retried;
+                }
+            }
+        }
+
+        *self.models_cache.write().await = Some((Instant::now(), fetched.catalog.clone()));
+        Ok(fetched.catalog)
+    }
+
+    /// Resolves an optional user-supplied model selector (live model `id`, `short_name`, `title`,
+    /// or preset `"auto"` / `"fast"` / `"thinking"`) against the account's unlocked model catalog.
+    /// Rejects locked or unavailable models cleanly.
+    pub async fn resolve_model(&self, requested: Option<&str>) -> Result<ResolvedModel> {
+        let trimmed = requested.map(str::trim).filter(|s| !s.is_empty());
+        let Some(query) = trimmed else {
+            return Ok(ResolvedModel {
+                id: "auto".to_string(),
+                label: "Auto".to_string(),
+                mode: ModelMode::Fast,
+                selection: None,
+            });
+        };
+
+        let q = query.to_ascii_lowercase();
+        let catalog_res = self.list_models(false).await;
+
+        if let Ok(catalog) = catalog_res {
+            // 1. Direct match against any unlocked model identifier or display label
+            let direct = catalog.models.iter().find(|m| {
+                m.id.eq_ignore_ascii_case(query)
+                    || m.short_name.eq_ignore_ascii_case(query)
+                    || m.title.eq_ignore_ascii_case(query)
+                    || m.mode_id
+                        .as_deref()
+                        .is_some_and(|v| v.eq_ignore_ascii_case(query))
+                    || m.mode_variant_id
+                        .as_deref()
+                        .is_some_and(|v| v.eq_ignore_ascii_case(query))
+                    || m.mode_category_name
+                        .as_deref()
+                        .is_some_and(|v| v.eq_ignore_ascii_case(query))
+            });
+
+            // 2. Friendly aliases mapped strictly onto unlocked models
+            let aliased = direct.or_else(|| match q.as_str() {
+                "auto" => catalog
+                    .models
+                    .iter()
+                    .find(|m| {
+                        m.mode_category == Some(4)
+                            || m.short_name.eq_ignore_ascii_case("auto")
+                            || m.is_default
+                    })
+                    .or_else(|| catalog.models.first()),
+                "fast" => catalog
+                    .models
+                    .iter()
+                    .find(|m| m.mode_category == Some(1))
+                    .or_else(|| {
+                        catalog
+                            .models
+                            .iter()
+                            .find(|m| m.mode_category == Some(6) || m.is_default)
+                    }),
+                "thinking" | "pro" => catalog
+                    .models
+                    .iter()
+                    .find(|m| m.mode_category == Some(2) || m.mode_category == Some(3))
+                    .or_else(|| {
+                        catalog
+                            .models
+                            .iter()
+                            .find(|m| m.thinking_level.is_some_and(|l| l >= 2))
+                    }),
+                _ => None,
+            });
+
+            if let Some(m) = aliased {
+                let mode = if matches!(m.mode_category, Some(2) | Some(3) | Some(8)) {
+                    ModelMode::Thinking
+                } else {
+                    ModelMode::Fast
+                };
+                return Ok(ResolvedModel {
+                    id: m.id.clone(),
+                    label: m.short_name.clone(),
+                    mode,
+                    selection: Some(m.to_selection()),
+                });
+            }
+
+            if q == "fast" || q == "auto" {
+                return Ok(ResolvedModel {
+                    id: q,
+                    label: "Auto".to_string(),
+                    mode: ModelMode::Fast,
+                    selection: None,
+                });
+            }
+            if q == "thinking" {
+                return Ok(ResolvedModel {
+                    id: "thinking".to_string(),
+                    label: "Thinking".to_string(),
+                    mode: ModelMode::Thinking,
+                    selection: None,
+                });
+            }
+
+            return Err(NimjiError::InvalidConfig(format!(
+                "Model '{query}' is locked or unavailable on this Gemini account"
+            )));
+        }
+
+        match q.as_str() {
+            "fast" | "auto" => Ok(ResolvedModel {
+                id: q,
+                label: "Auto".to_string(),
+                mode: ModelMode::Fast,
+                selection: None,
+            }),
+            "thinking" => Ok(ResolvedModel {
+                id: "thinking".to_string(),
+                label: "Thinking".to_string(),
+                mode: ModelMode::Thinking,
+                selection: None,
+            }),
+            _ => Err(NimjiError::InvalidConfig(format!(
+                "Unable to verify model '{query}' against Gemini account catalog"
+            ))),
+        }
     }
 
     /// Uploads raw image bytes and returns an [`ImageAttachment`] contribution token.
@@ -283,7 +455,11 @@ impl NimjiClient {
         });
 
         let url = build_stream_generate_url(&req_cfg);
-        let headers = build_stream_headers_for_mode(&req_cfg, options.model);
+        let headers = build_stream_headers_for_selection(
+            &req_cfg,
+            options.model_selection.as_ref(),
+            options.model,
+        );
         let body = build_stream_payload(
             &req_cfg,
             &options.prompt,

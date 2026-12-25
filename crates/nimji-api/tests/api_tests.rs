@@ -228,6 +228,7 @@ async fn extension_connect_and_status_track_bridge_state() {
 
     // Calling /api/v1/chat before credentials are synced returns 503 MISSING_CONFIG
     let chat_res = app
+        .clone()
         .oneshot(
             Request::post("/api/v1/chat")
                 .header("authorization", "Bearer ext-secret")
@@ -240,6 +241,20 @@ async fn extension_connect_and_status_track_bridge_state() {
     assert_eq!(chat_res.status(), StatusCode::SERVICE_UNAVAILABLE);
     let chat_json = body_json(chat_res).await;
     assert_eq!(chat_json["error"]["code"], "MISSING_CONFIG");
+
+    // Calling /api/v1/models before credentials are synced returns 503 MISSING_CONFIG
+    let models_res = app
+        .oneshot(
+            Request::get("/api/v1/models")
+                .header("authorization", "Bearer ext-secret")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(models_res.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let models_json = body_json(models_res).await;
+    assert_eq!(models_json["error"]["code"], "MISSING_CONFIG");
 }
 
 #[tokio::test]

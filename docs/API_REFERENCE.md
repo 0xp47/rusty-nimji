@@ -195,7 +195,50 @@ Request body:
 
 ---
 
-### 2. Chat, SSE Streaming & Multi-Session Memory
+### 2. Models, Chat, SSE Streaming & Multi-Session Memory
+
+#### `GET /api/v1/models`
+Queries Gemini Web (`GetUserStatus`) for the live models enabled on the active account and returns **only unlocked, available** chat models (locked/upsell models are omitted). Pass `?refresh=true` to bypass the 5-minute in-memory cache.
+
+Response:
+```json
+{
+  "ok": true,
+  "data": {
+    "account_status": "AVAILABLE",
+    "signed_in": true,
+    "policy_name": "neon_launch_...",
+    "models": [
+      {
+        "id": "cf41b0e0dd7d53e5",
+        "title": "Auto",
+        "subtitle": "Adapts to your needs",
+        "short_name": "Auto",
+        "locked": false,
+        "is_default": true,
+        "mode_id": "cf41b0e0dd7d53e5",
+        "mode_category": 6,
+        "mode_category_name": "MODE_CATEGORY_FLASH_LITE"
+      },
+      {
+        "id": "56fdd199312815e2",
+        "title": "Everyday help",
+        "subtitle": "Helium",
+        "short_name": "Helium",
+        "badge": "New",
+        "locked": false,
+        "is_default": false,
+        "mode_id": "56fdd199312815e2",
+        "mode_category": 1,
+        "mode_category_name": "MODE_CATEGORY_FAST"
+      }
+    ],
+    "locked_count": 1,
+    "default_model_id": "cf41b0e0dd7d53e5",
+    "fetched_at_ms": 1798195600000
+  }
+}
+```
 
 #### `POST /api/v1/chat`
 Request body:
@@ -203,7 +246,7 @@ Request body:
 {
   "prompt": "Explain Rust borrowing in two sentences.",
   "session_id": "user-42",
-  "model": "fast",
+  "model": "cf41b0e0dd7d53e5",
   "include_images": true,
   "image_attachment": null,
   "image_base64": null,
@@ -211,7 +254,7 @@ Request body:
   "image_mime_type": null
 }
 ```
-- `model` (optional): `"fast"` (default, lowest time-to-first-token) or `"thinking"` (deeper reasoning traces).
+- `model` (optional): any unlocked model `id`, `short_name`, or `title` returned by `GET /api/v1/models` (or aliases `"auto"`, `"fast"`, `"thinking"`). Requesting a locked or unavailable model returns `400 BAD_REQUEST`.
 - If `session_id` is omitted, a new UUID session ID is generated and returned.
 - Pass either `image_attachment` (from `/api/v1/images/upload`) **or** inline `image_base64` (raw base64 or `data:image/png;base64,...`) for multimodal vision queries.
 
@@ -221,6 +264,8 @@ Response:
   "ok": true,
   "data": {
     "session_id": "user-42",
+    "model": "cf41b0e0dd7d53e5",
+    "model_label": "Auto",
     "text": "Rust borrowing lets you reference data without taking ownership...",
     "image_urls": [],
     "sources": [
@@ -247,7 +292,7 @@ Accepts the exact same JSON body as `POST /api/v1/chat` and responds with `Conte
 Events emitted:
 ```text
 event: ready
-data: {"session_id":"user-42","model":"fast"}
+data: {"session_id":"user-42","model":"cf41b0e0dd7d53e5","model_label":"Auto"}
 
 event: thought
 data: {"delta":"Reasoning step..."}
