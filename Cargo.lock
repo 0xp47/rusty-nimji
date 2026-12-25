@@ -859,13 +859,10 @@ version = "1.0.0"
 dependencies = [
  "axum",
  "base64",
- "bytes",
- "futures-util",
  "memory-stats",
  "nimji-core",
  "serde",
  "serde_json",
- "thiserror",
  "tokio",
  "tokio-stream",
  "tower",
@@ -879,7 +876,6 @@ dependencies = [
 name = "nimji-core"
 version = "1.0.0"
 dependencies = [
- "bytes",
  "futures-util",
  "regex",
  "reqwest",

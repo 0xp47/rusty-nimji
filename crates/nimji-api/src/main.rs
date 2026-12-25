@@ -69,7 +69,7 @@ async fn main() {
     // Startup auth verification (non-fatal so the server can receive credentials from the extension)
     if !client.has_credentials().await {
         warn!(
-            "No Gemini credentials in .env yet — connect the Rusty Nimji browser extension (POST /api/v1/extension/sync) or populate .env"
+            "No Gemini credentials in .env yet - connect the Rusty Nimji browser extension (POST /api/v1/extension/sync) or populate .env"
         );
         telemetry
             .push_event(
@@ -81,7 +81,7 @@ async fn main() {
             .await;
     } else {
         let probe_start = Instant::now();
-        let auth_status = client.check_session().await;
+        let auth_status = client.refresh_session().await;
         let probe_ms = probe_start.elapsed().as_secs_f64() * 1000.0;
         telemetry
             .record_auth_probe(auth_status.clone(), probe_ms)
@@ -90,12 +90,13 @@ async fn main() {
         if auth_status.signed_in {
             info!(
                 bl = auth_status.bl_param.as_deref().unwrap_or("unknown"),
-                "Gemini session verified: signed in (full chat, search, vision, and /draw ready)"
+                rotated = auth_status.rotated_cookies,
+                "Gemini session verified: signed in (chat, models, search, vision, and image gen ready)"
             );
         } else {
             warn!(
                 reason = auth_status.reason.as_deref().unwrap_or("unknown"),
-                "Gemini session is NOT signed in — /api/v1/images/generate requires fresh signed-in cookies"
+                "Gemini session is NOT signed in - sync fresh cookies from the Rusty Nimji extension"
             );
         }
     }
