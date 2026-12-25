@@ -17,9 +17,16 @@ use reqwest::header::CONTENT_TYPE;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{Mutex, RwLock, mpsc};
+use tokio::sync::{RwLock, mpsc};
 use tracing::{debug, info, warn};
 use uuid::Uuid;
+
+/// Incremental live streaming chunk emitted while Gemini is reasoning or answering.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StreamDelta {
+    Thought(String),
+    Token(String),
+}
 
 struct ActiveSession {
     auth: NimjiAuth,
@@ -27,7 +34,7 @@ struct ActiveSession {
 }
 
 /// Async, thread-safe Gemini web `StreamGenerate` client with persistent HTTP pooling,
-/// automatic `Set-Cookie` / `RotateCookies` refreshing, prefix-checked token streaming,
+/// automatic `Set-Cookie` / `RotateCookies` refreshing, prefix-checked token & thought streaming,
 /// multimodal upload, and host-scoped `=s0` image downloads.
 #[derive(Clone)]
 pub struct NimjiClient {
@@ -37,8 +44,6 @@ pub struct NimjiClient {
     http: reqwest::Client,
     /// Separate client with redirects disabled so image downloads enforce per-host cookie scoping.
     no_redirect_http: reqwest::Client,
-    /// Serializes upstream Gemini turns so conversation tokens stay consistent.
-    turn_lock: Arc<Mutex<()>>,
 }
 
 impl NimjiClient {
@@ -82,7 +87,6 @@ impl NimjiClient {
             active: Arc::new(RwLock::new(active)),
             http,
             no_redirect_http,
-            turn_lock: Arc::new(Mutex::new(())),
         })
     }
 
@@ -214,15 +218,38 @@ impl NimjiClient {
         upload_image_file(&self.http, &cfg, file_path).await
     }
 
-    /// Generates a response using an explicit conversation state (ideal for multi-session APIs).
+    /// Generates a response using an explicit conversation state (concurrent across sessions).
     pub async fn generate(
         &self,
         options: GenerateOptions,
         conversation: Option<ConversationState>,
         token_tx: Option<mpsc::UnboundedSender<String>>,
     ) -> Result<GenerateResult> {
-        let _guard = self.turn_lock.lock().await;
-        self.run_generate(options, conversation.unwrap_or_default(), token_tx, false)
+        let delta_tx = token_tx.map(|tx| {
+            let (dtx, mut drx) = mpsc::unbounded_channel::<StreamDelta>();
+            tokio::spawn(async move {
+                while let Some(ev) = drx.recv().await {
+                    if let StreamDelta::Token(tok) = ev
+                        && tx.send(tok).is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+            dtx
+        });
+        self.run_generate(options, conversation.unwrap_or_default(), delta_tx, false)
+            .await
+    }
+
+    /// Generates a response while streaming both live reasoning (`Thought`) and reply (`Token`) deltas.
+    pub async fn generate_with_deltas(
+        &self,
+        options: GenerateOptions,
+        conversation: Option<ConversationState>,
+        delta_tx: Option<mpsc::UnboundedSender<StreamDelta>>,
+    ) -> Result<GenerateResult> {
+        self.run_generate(options, conversation.unwrap_or_default(), delta_tx, false)
             .await
     }
 
@@ -230,7 +257,7 @@ impl NimjiClient {
         &self,
         options: GenerateOptions,
         conversation: ConversationState,
-        token_tx: Option<mpsc::UnboundedSender<String>>,
+        delta_tx: Option<mpsc::UnboundedSender<StreamDelta>>,
         has_refreshed_for_auth: bool,
     ) -> Result<GenerateResult> {
         let mut req_cfg = self.snapshot_config().await;
@@ -259,13 +286,25 @@ impl NimjiClient {
             options.image_attachment.as_ref(),
         );
 
-        let res = self
-            .http
-            .post(&url)
-            .headers(headers)
-            .body(body)
-            .send()
-            .await?;
+        let started = Instant::now();
+        let res = match tokio::time::timeout(
+            idle_timeout,
+            self.http.post(&url).headers(headers).body(body).send(),
+        )
+        .await
+        {
+            Ok(Ok(response)) => response,
+            Ok(Err(err)) => return Err(NimjiError::Transport(err)),
+            Err(_) => {
+                return Err(NimjiError::HttpStatus {
+                    status: 504,
+                    body: format!(
+                        "Upstream Gemini timed out before sending response headers ({:?})",
+                        idle_timeout
+                    ),
+                });
+            }
+        };
 
         let status_code = res.status().as_u16();
         let content_type = res
@@ -280,7 +319,7 @@ impl NimjiClient {
         let mut raw_bytes: Vec<u8> = Vec::new();
         let mut accumulated_utf8 = String::new();
         let mut emitted_text = String::new();
-        let started = Instant::now();
+        let mut emitted_thought = String::new();
         let mut stream = res.bytes_stream();
 
         loop {
@@ -298,18 +337,26 @@ impl NimjiClient {
             match tokio::time::timeout(wait, stream.next()).await {
                 Ok(Some(Ok(chunk))) => {
                     raw_bytes.extend_from_slice(&chunk);
-                    if let Some(ref tx) = token_tx {
+                    if let Some(ref tx) = delta_tx {
                         accumulated_utf8.push_str(&String::from_utf8_lossy(&chunk));
                         let stream_chunks = parse_stream_chunks(&accumulated_utf8);
                         if !stream_chunks.is_empty() {
                             let partial = extract_response(&stream_chunks, None);
+                            if let Some(partial_thought) = partial.thought
+                                && partial_thought.len() > emitted_thought.len()
+                                && partial_thought.starts_with(&emitted_thought)
+                            {
+                                let delta = partial_thought[emitted_thought.len()..].to_string();
+                                emitted_thought = partial_thought;
+                                let _ = tx.send(StreamDelta::Thought(delta));
+                            }
                             if let Some(partial_text) = partial.text
                                 && partial_text.len() > emitted_text.len()
                                 && partial_text.starts_with(&emitted_text)
                             {
                                 let delta = partial_text[emitted_text.len()..].to_string();
                                 emitted_text = partial_text;
-                                let _ = tx.send(delta);
+                                let _ = tx.send(StreamDelta::Token(delta));
                             }
                         }
                     }
@@ -347,7 +394,7 @@ impl NimjiClient {
         {
             let refreshed = self.refresh_session().await;
             if refreshed.signed_in {
-                return Box::pin(self.run_generate(options, conversation, token_tx, true)).await;
+                return Box::pin(self.run_generate(options, conversation, delta_tx, true)).await;
             }
             if options.save_images {
                 return Err(NimjiError::SignedOutSession(

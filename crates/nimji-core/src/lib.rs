@@ -14,7 +14,7 @@ pub mod session;
 pub mod types;
 
 pub use auth::{check_gemini_session_auth, rotate_google_cookies, run_batchexecute_keepalive};
-pub use client::NimjiClient;
+pub use client::{NimjiClient, StreamDelta};
 pub use config::{load_config, resolve_bl_param, strip_json_comments, validate_config};
 pub use error::{NimjiError, Result, redact_error_body};
 pub use images::{

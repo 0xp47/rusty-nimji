@@ -56,7 +56,7 @@ export const AUTO_SYNC_WATCH_COOKIES = new Set([
   "__Secure-3PSIDTS",
 ]);
 
-export const AUTO_SYNC_COOLDOWN_MS = 30_000;
+export const AUTO_SYNC_COOLDOWN_MS = 300_000;
 
 export function getExtensionVersion() {
   return chrome?.runtime?.getManifest?.()?.version || "0.0.0";

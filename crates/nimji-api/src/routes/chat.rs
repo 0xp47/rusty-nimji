@@ -1,19 +1,36 @@
 use crate::error::{ApiError, ApiOk};
 use crate::state::AppState;
+use crate::telemetry::TelemetryStore;
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use base64::Engine;
 use futures_util::Stream;
 use nimji_core::{
-    ConversationState, GenerateOptions, GroundingSource, ImageAttachment, StreamMeta,
+    ConversationState, GenerateOptions, GroundingSource, ImageAttachment, StreamDelta, StreamMeta,
 };
 use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
+use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::UnboundedReceiverStream;
 use uuid::Uuid;
+
+struct ActiveStreamGuard(Arc<TelemetryStore>);
+
+impl ActiveStreamGuard {
+    fn new(store: Arc<TelemetryStore>) -> Self {
+        store.inc_active_streams();
+        Self(store)
+    }
+}
+
+impl Drop for ActiveStreamGuard {
+    fn drop(&mut self) {
+        self.0.dec_active_streams();
+    }
+}
 
 #[derive(Debug, Deserialize)]
 pub struct ChatRequest {
@@ -152,9 +169,10 @@ pub async fn chat(
 /// `POST /api/v1/chat/stream` — Real-time Server-Sent Events (SSE) streaming chat.
 ///
 /// Emits:
-/// - `event: token` with `{"delta": "..."}`
-/// - `event: done`  with full [`ChatResponse`] JSON
-/// - `event: error` with `{"code": "...", "message": "..."}`
+/// - `event: thought` with `{"delta": "..."}` while Gemini is reasoning
+/// - `event: token`   with `{"delta": "..."}` for reply tokens
+/// - `event: done`    with full [`ChatResponse`] JSON
+/// - `event: error`   with `{"code": "...", "message": "..."}`
 pub async fn chat_stream(
     State(state): State<AppState>,
     Json(req): Json<ChatRequest>,
@@ -176,14 +194,18 @@ pub async fn chat_stream(
     let prev_conv = state.sessions.get(&session_id).await;
 
     let (sse_tx, sse_rx) = mpsc::unbounded_channel::<Event>();
-    let (tok_tx, mut tok_rx) = mpsc::unbounded_channel::<String>();
+    let (delta_tx, mut delta_rx) = mpsc::unbounded_channel::<StreamDelta>();
 
-    let sse_tx_tokens = sse_tx.clone();
+    let sse_tx_deltas = sse_tx.clone();
     tokio::spawn(async move {
-        while let Some(delta) = tok_rx.recv().await {
-            let payload = serde_json::json!({ "delta": delta }).to_string();
-            if sse_tx_tokens
-                .send(Event::default().event("token").data(payload))
+        while let Some(delta) = delta_rx.recv().await {
+            let (ev_name, text) = match delta {
+                StreamDelta::Thought(t) => ("thought", t),
+                StreamDelta::Token(t) => ("token", t),
+            };
+            let payload = serde_json::json!({ "delta": text }).to_string();
+            if sse_tx_deltas
+                .send(Event::default().event(ev_name).data(payload))
                 .is_err()
             {
                 break;
@@ -193,18 +215,23 @@ pub async fn chat_stream(
 
     let include_images = req.include_images;
     let state_clone = state.clone();
-    state_clone.telemetry.inc_active_streams();
     tokio::spawn(async move {
+        let _active_guard = ActiveStreamGuard::new(Arc::clone(&state_clone.telemetry));
         let mut opts = GenerateOptions::new(prompt);
         opts.include_images = include_images;
         opts.save_images = false;
         opts.image_attachment = attachment;
 
-        let res = state_clone
-            .client
-            .generate(opts, Some(prev_conv), Some(tok_tx))
-            .await;
-        state_clone.telemetry.dec_active_streams();
+        // Abort upstream generation immediately if the client disconnects.
+        let gen_fut =
+            state_clone
+                .client
+                .generate_with_deltas(opts, Some(prev_conv), Some(delta_tx));
+
+        let res = tokio::select! {
+            _ = sse_tx.closed() => return,
+            out = gen_fut => out,
+        };
 
         match res {
             Ok(result) => {

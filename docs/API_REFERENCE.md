@@ -244,6 +244,9 @@ Accepts the exact same JSON body as `POST /api/v1/chat` and responds with `Conte
 
 Events emitted:
 ```text
+event: thought
+data: {"delta":"Reasoning step..."}
+
 event: token
 data: {"delta":"Hello"}
 
