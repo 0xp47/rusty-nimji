@@ -1,104 +1,9 @@
-/* Rusty Nimji Operations Console — Vanilla ES2023 client (zero external dependencies) */
+/* Rusty Nimji System Status Console — lightweight vanilla client */
 (() => {
   "use strict";
 
   const POLL_INTERVAL_MS = 5000;
-
-  const ROUTE_CATALOG = [
-    {
-      method: "GET",
-      path: "/health",
-      desc: "Public server liveness probe",
-      body: null,
-    },
-    {
-      method: "GET",
-      path: "/api/v1/auth/status",
-      desc: "Verify whether active Gemini cookies are signed in",
-      body: null,
-    },
-    {
-      method: "POST",
-      path: "/api/v1/auth/refresh",
-      desc: "Run RotateCookies and refresh SNlM0e / FdrFJe tokens",
-      body: null,
-    },
-    {
-      method: "GET",
-      path: "/api/v1/extension/status?probe=false",
-      desc: "Inspect server flags and connected browser extension state",
-      body: null,
-    },
-    {
-      method: "POST",
-      path: "/api/v1/extension/connect",
-      desc: "Test extension bridge handshake",
-      body: {
-        extension_id: "console-probe",
-        extension_version: "1.0.0",
-        browser: "Browser",
-        auto_sync: false,
-        probe: false,
-      },
-    },
-    {
-      method: "POST",
-      path: "/api/v1/chat",
-      desc: "Send a multi-turn Gemini chat message",
-      body: {
-        session_id: "console-demo",
-        prompt: "Reply with one concise sentence explaining why Rust has no garbage collector.",
-        include_images: false,
-      },
-    },
-    {
-      method: "POST",
-      path: "/api/v1/chat/stream",
-      desc: "Real-time Server-Sent Events (SSE) token stream",
-      stream: true,
-      body: {
-        session_id: "console-stream",
-        prompt: "Count from 1 to 5 with one short word per number.",
-        include_images: false,
-      },
-    },
-    {
-      method: "POST",
-      path: "/api/v1/images/search",
-      desc: "Search Google images and download to /images/searched/*",
-      body: {
-        query: "red panda snow",
-        save_images: true,
-      },
-    },
-    {
-      method: "POST",
-      path: "/api/v1/images/generate",
-      desc: "Generate full-resolution (=s0) images via signed-in Gemini",
-      body: {
-        prompt: "a minimal ceramic coffee mug on a stone table, warm morning light",
-      },
-    },
-    {
-      method: "DELETE",
-      path: "/api/v1/sessions/console-demo",
-      desc: "Clear stored conversation handles for a session",
-      body: null,
-    },
-  ];
-
-  const WINDOW_CAPTIONS = {
-    "1H": "Last 1 Hour (1 min / bar)",
-    "24H": "Last 24 Hours (live rolling window)",
-    "7D": "Last 7 Days (in-memory process window)",
-    "30D": "Last 30 Days (in-memory process window)",
-  };
-
-  let latestSnapshot = null;
   let bootEpochMs = null;
-  let selectedRouteIdx = 0;
-  let selectedEventCat = "all";
-  let selectedWindow = "1H";
 
   const $ = (id) => document.getElementById(id);
 
@@ -142,7 +47,7 @@
   function formatBootDate(ms) {
     if (!ms) return "Booted —";
     const d = new Date(ms);
-    return `Booted ${d.toLocaleDateString([], { month: "short", day: "numeric" })}, ${d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+    return `Booted ${d.toLocaleDateString([], { month: "short", day: "numeric" })}, ${formatShortClock(ms)}`;
   }
 
   function formatMs(val) {
@@ -151,284 +56,257 @@
     return `${Math.round(val)} ms`;
   }
 
-  function statusSymbol(status) {
-    if (status === "operational") return "✓";
-    if (status === "standby") return "•";
-    return "!";
+  function buildFocusedServices(data) {
+    const byId = Object.fromEntries((data.subsystems || []).map((s) => [s.id, s]));
+    const { system, auth, storage, extension } = data;
+
+    const gateway = byId.gateway;
+    const gemini = byId.gemini_auth;
+    const stream = byId.stream_engine;
+    const bridge = byId.extension_bridge;
+    const media = byId.media_pipeline;
+
+    const rows = [];
+
+    if (gateway) {
+      rows.push({
+        name: "HTTP Gateway",
+        status: gateway.status,
+        uptime_pct: gateway.uptime_pct,
+        summary: `${data.traffic.total_requests.toLocaleString()} handled · ${data.traffic.requests_per_min}/min`,
+        latency_ms: gateway.latency_ms,
+        timeline: gateway.timeline,
+      });
+    }
+
+    if (gemini) {
+      const kaNote = system.keepalive_enabled
+        ? `keepalive ${auth.keepalive_runs} run`
+        : "keepalive off";
+      const summary = auth.signed_in
+        ? `Signed in · ${kaNote}`
+        : auth.credentials_configured
+          ? "Session expired · refresh cookies"
+          : "Waiting for credentials";
+      rows.push({
+        name: "Gemini Web Session",
+        status: gemini.status,
+        uptime_pct: gemini.uptime_pct,
+        summary,
+        latency_ms: gemini.latency_ms,
+        timeline: gemini.timeline,
+      });
+    }
+
+    if (stream) {
+      rows.push({
+        name: "StreamGenerate & SSE",
+        status: stream.status,
+        uptime_pct: stream.uptime_pct,
+        summary: stream.summary,
+        latency_ms: stream.latency_ms,
+        timeline: stream.timeline,
+      });
+    }
+
+    if (bridge) {
+      const envNote = system.allow_env_sync ? ".env sync on" : "memory sync";
+      const summary = extension.connected
+        ? `${extension.browser || "Browser"} v${extension.extension_version || "1.0.0"} · ${envNote}`
+        : `Ready · ${envNote}`;
+      rows.push({
+        name: "Extension Auth Bridge",
+        status: bridge.status,
+        uptime_pct: bridge.uptime_pct,
+        summary,
+        latency_ms: bridge.latency_ms,
+        timeline: bridge.timeline,
+      });
+    }
+
+    if (media) {
+      rows.push({
+        name: "Sessions & Media",
+        status: media.status,
+        uptime_pct: media.uptime_pct,
+        summary: `${storage.active_sessions} sessions · ${storage.total_images} images (${storage.total_image_mb.toFixed(2)} MB)`,
+        latency_ms: media.latency_ms,
+        timeline: media.timeline,
+      });
+    }
+
+    return rows;
   }
 
   function renderSnapshot(data) {
-    latestSnapshot = data;
-    const { system, traffic, memory, storage, auth, extension, subsystems, endpoints, events } = data;
+    const { system, traffic, memory, storage, endpoints, events } = data;
     bootEpochMs = system.boot_time_ms;
 
-    const displayBrand =
-      system.service === "rusty-nimji" ? "Rusty Nimji API" : `${system.service} API`;
-    $("brandName").textContent = displayBrand;
-    $("envPill").textContent = system.environment || "LOCAL";
+    const brandTitle =
+      system.service === "rusty-nimji" ? "Rusty Nimji" : system.service;
+    $("brandName").textContent = brandTitle;
+    $("envLabel").textContent = `${system.environment || "LOCAL"} Status`;
+    $("footerVersion").textContent = `${brandTitle} v${system.version} · Rust Edition ${system.rust_edition}`;
 
-    // Banner
-    const banner = $("statusBanner");
-    banner.className = `status-banner ${system.overall_status}`;
-    const pill = $("overallPill");
-    pill.className = `status-pill ${system.overall_status}`;
+    // Hero
+    $("statusHero").className = `status-hero ${system.overall_status}`;
+    $("statusIndicator").className = `status-indicator ${system.overall_status}`;
     $("overallLabel").textContent = system.overall_label;
-
-    $("metaVersion").textContent = `v${system.version}`;
-    $("metaRust").textContent = `Rust Edition ${system.rust_edition} (Axum 0.8 · Reqwest 0.13)`;
-    $("metaHost").textContent = `${system.os} (${system.arch}) · ${system.cpu_cores} cores`;
-    $("metaPid").textContent = `PID ${system.pid}`;
-    $("metaBind").textContent = system.bind_addr;
+    $("runtimeMeta").textContent = [
+      `v${system.version}`,
+      `Rust ${system.rust_edition}`,
+      `${system.os} ${system.arch} (${system.cpu_cores} cores)`,
+      `PID ${system.pid}`,
+      system.bind_addr,
+      system.api_key_required ? "API Key On" : "Open Local",
+    ].join(" · ");
     $("lastUpdated").textContent = `Updated ${formatClock(data.generated_at_ms)}`;
 
-    // KPI 1: Uptime
+    // 4 Metrics
     $("kpiUptime").textContent = formatDuration(system.uptime_secs);
     $("kpiBootTime").textContent = formatBootDate(system.boot_time_ms);
 
-    // KPI 2: HTTP Traffic
     $("kpiRequests").textContent = traffic.total_requests.toLocaleString();
-    $("kpiSuccessRate").textContent = `${traffic.success_rate_pct.toFixed(1)}% ok`;
-    $("kpiSuccessRate").className =
-      traffic.success_rate_pct >= 99
-        ? "kpi-state ok"
-        : traffic.success_rate_pct >= 90
-          ? "kpi-state warn"
-          : "kpi-state err";
-    $("kpiTrafficBreakdown").textContent =
-      `${traffic.requests_per_min}/m · 2xx: ${traffic.status_2xx} · 4xx: ${traffic.status_4xx} · 5xx: ${traffic.status_5xx}`;
+    $("kpiTrafficSub").textContent =
+      `${traffic.success_rate_pct.toFixed(1)}% ok · ${traffic.requests_per_min}/min · ${traffic.status_4xx + traffic.status_5xx} err`;
 
-    // KPI 3: Gateway Latency
     $("kpiLatency").textContent = formatMs(traffic.avg_latency_ms);
-    $("kpiP50Tag").textContent = `P50 ${formatMs(traffic.p50_latency_ms)}`;
-    $("kpiLatencyPercentiles").textContent =
-      `P95: ${formatMs(traffic.p95_latency_ms)} · P99: ${formatMs(traffic.p99_latency_ms)}`;
+    $("kpiLatencySub").textContent =
+      `P50 ${formatMs(traffic.p50_latency_ms)} · P95 ${formatMs(traffic.p95_latency_ms)}`;
 
-    // KPI 4: Process Memory
     $("kpiMemory").textContent = `${memory.rss_mb.toFixed(1)} MB RSS`;
     const pct = Math.min(100, Math.max(4, (memory.rss_mb / 128) * 100));
     $("kpiMemBar").style.width = `${pct.toFixed(1)}%`;
-    $("kpiMemVirtual").textContent = `Private: ${memory.virtual_mb.toFixed(1)} MB · Zero GC`;
+    $("kpiMemSub").textContent =
+      `${storage.active_sessions} sessions · ${storage.total_images} images`;
 
-    // KPI 5: Gemini Session
-    if (auth.signed_in) {
-      $("kpiAuthBadge").textContent = "Signed in";
-      $("kpiAuthBadge").className = "kpi-state ok";
-      $("kpiAuthValue").textContent = "Verified";
-      $("kpiAuthFoot").textContent = auth.bl_param || "gemini.google.com/app active";
-    } else if (!auth.credentials_configured) {
-      $("kpiAuthBadge").textContent = "Standby";
-      $("kpiAuthBadge").className = "kpi-state warn";
-      $("kpiAuthValue").textContent = "No creds";
-      $("kpiAuthFoot").textContent = "Connect browser extension or set .env";
-    } else {
-      $("kpiAuthBadge").textContent = "Expired";
-      $("kpiAuthBadge").className = "kpi-state err";
-      $("kpiAuthValue").textContent = "Signed out";
-      $("kpiAuthFoot").textContent = auth.reason || "Sync fresh cookies from extension";
-    }
+    // Services
+    renderServices(buildFocusedServices(data));
 
-    // KPI 6: Extension Bridge
-    if (extension.connected) {
-      $("kpiExtBadge").textContent = "Connected";
-      $("kpiExtBadge").className = "kpi-state ok";
-      $("kpiExtValue").textContent = `${extension.browser || "Browser"} v${extension.extension_version || "1.0.0"}`;
-      $("kpiExtFoot").textContent = extension.last_sync_at_ms
-        ? `Last sync ${formatClock(extension.last_sync_at_ms)} · auto-sync ${extension.auto_sync ? "on" : "off"}`
-        : `Connected ${formatClock(extension.last_connected_at_ms)}`;
-    } else {
-      $("kpiExtBadge").textContent = "Standby";
-      $("kpiExtBadge").className = "kpi-state neutral";
-      $("kpiExtValue").textContent = "Ready";
-      $("kpiExtFoot").textContent = system.allow_env_sync
-        ? "ALLOW_ENV_SYNC enabled for .env writes"
-        : "In-memory hot-sync ready";
-    }
-
-    // KPI 7: Active Sessions
-    $("kpiSessions").textContent = String(storage.active_sessions);
-    $("kpiSessionMode").textContent = storage.session_persistence;
-    $("kpiStreamsFoot").textContent = `${traffic.active_streams} active SSE streams`;
-
-    // KPI 8: Media Pipeline
-    $("kpiMediaCount").textContent = `${storage.total_images} files`;
-    $("kpiMediaFoot").textContent =
-      `${storage.generated_images} gen · ${storage.searched_images} search · ${storage.total_image_mb.toFixed(2)} MB`;
-
-    renderSubsystems(subsystems);
-    renderDetails(system, auth, extension);
+    // Active Endpoints
     renderEndpoints(endpoints);
-    renderEvents(events);
 
-    $("rawTelemetryJson").textContent = JSON.stringify(data, null, 2);
+    // Recent Activity
+    renderEvents(events);
   }
 
-  function renderSubsystems(subsystems) {
-    const host = $("subsystemsList");
-    host.innerHTML = subsystems
-      .map((sub) => {
-        const uptimeClass = sub.uptime_pct >= 99 ? "" : "warn";
-        const firstBar = sub.timeline[0];
-        const barsHtml = sub.timeline
+  function renderServices(services) {
+    const host = $("servicesList");
+    host.innerHTML = services
+      .map((svc) => {
+        const uptimeClass = svc.uptime_pct >= 99 ? "" : "warn";
+        const firstBar = svc.timeline[0];
+        const barsHtml = svc.timeline
           .map(
-            (bar, idx) =>
-              `<div class="t-bar ${bar.status}" data-sub="${escapeHtml(sub.name)}" data-idx="${idx}" data-ts="${bar.timestamp_ms}" data-status="${bar.status}" data-checks="${bar.checks}" data-errors="${bar.errors}" data-lat="${bar.avg_latency_ms}"></div>`,
+            (bar) =>
+              `<div class="t-bar ${bar.status}" data-sub="${escapeHtml(svc.name)}" data-ts="${bar.timestamp_ms}" data-status="${bar.status}" data-checks="${bar.checks}" data-errors="${bar.errors}" data-lat="${bar.avg_latency_ms}"></div>`,
           )
           .join("");
-        const latChip =
-          sub.latency_ms !== null && sub.latency_ms !== undefined
-            ? `<span class="latency-chip">${formatMs(sub.latency_ms)}</span>`
+        const lat =
+          svc.latency_ms !== null && svc.latency_ms !== undefined
+            ? `<span class="service-latency">${formatMs(svc.latency_ms)}</span>`
             : "";
 
         return `
-          <article class="sub-card">
-            <div class="sub-top">
-              <div class="sub-left">
-                <span class="sub-icon ${sub.status}" aria-hidden="true">${statusSymbol(sub.status)}</span>
-                <div>
-                  <div class="sub-title-row">
-                    <span class="sub-name">${escapeHtml(sub.name)}</span>
-                    <span class="sub-uptime ${uptimeClass}">· ${sub.uptime_pct.toFixed(1)}% uptime</span>
-                  </div>
-                  <p class="sub-desc">${escapeHtml(sub.description)}</p>
-                </div>
+          <div class="service-row">
+            <div class="service-top">
+              <div class="service-left">
+                <span class="svc-dot ${svc.status}" aria-hidden="true"></span>
+                <span class="service-name">${escapeHtml(svc.name)}</span>
+                <span class="service-uptime ${uptimeClass}">${svc.uptime_pct.toFixed(1)}%</span>
               </div>
-              <div class="sub-right">
-                <span class="sub-summary">${escapeHtml(sub.summary)}</span>
-                ${latChip}
+              <div class="service-right">
+                <span class="service-summary">${escapeHtml(svc.summary)}</span>
+                ${lat}
               </div>
             </div>
             <div class="timeline-bars">${barsHtml}</div>
             <div class="timeline-axis">
               <span>${firstBar ? formatShortClock(firstBar.timestamp_ms) : "60m ago"}</span>
-              <span>Today · Now</span>
+              <span>Now</span>
             </div>
-          </article>
+          </div>
         `;
       })
       .join("");
   }
 
-  function renderDetails(system, auth, extension) {
-    const geminiRows = [
-      ["Session state", auth.signed_in ? "Signed in (full /draw & chat)" : auth.credentials_configured ? "Signed out / refresh needed" : "Unconfigured"],
-      ["Active build (bl)", auth.bl_param || "Default build"],
-      ["Last auth probe", auth.last_probe_at_ms ? `${formatClock(auth.last_probe_at_ms)} (${formatMs(auth.last_probe_latency_ms)})` : "Pending"],
-      ["Keepalive schedule", system.keepalive_enabled ? `Every ${system.keepalive_interval_minutes} min` : "Disabled"],
-      ["Keepalive cycles", `${auth.keepalive_runs} run · ${auth.keepalive_failures} failures`],
-      ["Last keepalive latency", formatMs(auth.last_keepalive_latency_ms)],
-    ];
-    $("geminiKvList").innerHTML = geminiRows
-      .map(([k, v]) => `<div class="kv-row"><dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd></div>`)
-      .join("");
-
-    const bridgeRows = [
-      ["Bridge state", extension.connected ? "Connected" : "Standby (ready)"],
-      ["Extension client", extension.connected ? `${extension.browser || "Chromium"} v${extension.extension_version || "1.0.0"}` : "None connected yet"],
-      ["Auto-sync", extension.auto_sync ? "Enabled" : "Manual"],
-      ["API key guard", system.api_key_required ? "Enforced (Bearer / X-API-Key)" : "Open (local dev)"],
-      ["Server .env sync", system.allow_env_sync ? "ALLOW_ENV_SYNC=true" : "Disabled (memory-only)"],
-      ["Max upload size", `${system.max_upload_mb} MB`],
-    ];
-    $("bridgeKvList").innerHTML = bridgeRows
-      .map(([k, v]) => `<div class="kv-row"><dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd></div>`)
-      .join("");
-  }
-
   function renderEndpoints(endpoints) {
     const tbody = $("endpointsBody");
+    $("endpointSummary").textContent =
+      endpoints && endpoints.length > 0 ? `${endpoints.length} routes hit` : "Since boot";
+
     if (!endpoints || endpoints.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="8" class="empty-cell">No requests recorded yet.</td></tr>';
+      tbody.innerHTML =
+        '<tr><td colspan="4" class="empty-row">No API requests recorded yet.</td></tr>';
       return;
     }
+
     tbody.innerHTML = endpoints
-      .map(
-        (ep) => `
+      .slice(0, 10)
+      .map((ep) => {
+        const stClass =
+          ep.last_status >= 500
+            ? "status-err"
+            : ep.last_status >= 400
+              ? "status-warn"
+              : "status-ok";
+        return `
           <tr>
-            <td><span class="method-tag ${escapeHtml(ep.method)}">${escapeHtml(ep.method)}</span></td>
-            <td><code>${escapeHtml(ep.path)}</code></td>
+            <td>
+              <span class="endpoint-cell">
+                <span class="method-code ${escapeHtml(ep.method)}">${escapeHtml(ep.method)}</span>
+                <span>${escapeHtml(ep.path)}</span>
+              </span>
+            </td>
             <td class="num">${ep.hits.toLocaleString()}</td>
-            <td class="num">${ep.ok_count.toLocaleString()}</td>
-            <td class="num">${ep.err_count.toLocaleString()}</td>
             <td class="num">${formatMs(ep.avg_latency_ms)}</td>
-            <td class="num">${ep.last_status}</td>
-            <td class="num">${formatClock(ep.last_seen_ms)}</td>
+            <td class="num ${stClass}">${ep.last_status}</td>
           </tr>
-        `,
-      )
+        `;
+      })
       .join("");
   }
 
   function renderEvents(events) {
     const container = $("eventsList");
-    const filtered =
-      selectedEventCat === "all"
-        ? events
-        : events.filter((ev) => ev.category === selectedEventCat);
-    if (!filtered || filtered.length === 0) {
-      container.innerHTML = '<div class="empty-cell">No matching events yet.</div>';
+    if (!events || events.length === 0) {
+      container.innerHTML = '<div class="empty-row">Waiting for server events...</div>';
       return;
     }
-    container.innerHTML = filtered
-      .slice(0, 60)
+
+    container.innerHTML = events
+      .slice(0, 12)
       .map(
         (ev) => `
-          <div class="event-row">
-            <span class="event-time">${formatClock(ev.timestamp_ms)}</span>
-            <span class="event-cat ${escapeHtml(ev.level)}">${escapeHtml(ev.category)}</span>
-            <span class="event-msg" title="${escapeHtml(ev.message)}">${escapeHtml(ev.message)}</span>
-            <span class="event-lat">${ev.latency_ms !== null && ev.latency_ms !== undefined ? formatMs(ev.latency_ms) : ""}</span>
+          <div class="activity-row">
+            <span class="act-dot ${escapeHtml(ev.level)}" aria-hidden="true"></span>
+            <span class="act-time">${formatClock(ev.timestamp_ms)}</span>
+            <span class="act-msg" title="${escapeHtml(ev.message)}">${escapeHtml(ev.message)}</span>
+            <span class="act-lat">${ev.latency_ms !== null && ev.latency_ms !== undefined ? formatMs(ev.latency_ms) : ""}</span>
           </div>
         `,
       )
       .join("");
   }
 
-  function renderRouteCatalog() {
-    const list = $("routeCatalog");
-    list.innerHTML = ROUTE_CATALOG.map(
-      (r, idx) => `
-        <button type="button" class="route-item ${idx === selectedRouteIdx ? "active" : ""}" data-idx="${idx}">
-          <div class="route-top">
-            <span class="method-tag ${r.method}">${r.method}</span>
-            <span class="route-path">${escapeHtml(r.path)}</span>
-          </div>
-          <span class="route-desc">${escapeHtml(r.desc)}</span>
-        </button>
-      `,
-    ).join("");
-
-    const active = ROUTE_CATALOG[selectedRouteIdx];
-    const methodEl = $("testerMethod");
-    methodEl.textContent = active.method;
-    methodEl.className = `method-tag ${active.method}`;
-    $("testerPath").value = active.path;
-
-    const bodyWrap = $("testerBodyWrap");
-    if (active.body) {
-      bodyWrap.classList.remove("hidden");
-      $("testerBody").value = JSON.stringify(active.body, null, 2);
-    } else {
-      bodyWrap.classList.add("hidden");
-      $("testerBody").value = "";
-    }
-  }
-
   async function fetchTelemetry(isPoll = true) {
     try {
-      const url = isPoll ? "/telemetry?poll=1" : "/telemetry";
-      const res = await fetch(url, { cache: "no-store" });
+      const res = await fetch(isPoll ? "/telemetry?poll=1" : "/telemetry", {
+        cache: "no-store",
+      });
       const json = await res.json();
       if (json?.ok && json.data) {
         renderSnapshot(json.data);
       }
     } catch {
+      $("statusHero").className = "status-hero degraded";
+      $("statusIndicator").className = "status-indicator degraded";
       $("overallLabel").textContent = "Server Unreachable";
-      $("statusBanner").className = "status-banner degraded";
-      $("overallPill").className = "status-pill degraded";
     }
   }
 
-  async function triggerLiveProbe() {
+  async function triggerProbe() {
     const btn = $("refreshProbeBtn");
     btn.disabled = true;
     btn.textContent = "Probing...";
@@ -444,234 +322,11 @@
     }
   }
 
-  async function sendTesterRequest() {
-    const route = ROUTE_CATALOG[selectedRouteIdx];
-    const path = $("testerPath").value.trim() || route.path;
-    const apiKey = $("testerApiKey").value.trim();
-    if (apiKey) {
-      window.sessionStorage.setItem("rustyNimjiConsoleKey", apiKey);
-    } else {
-      window.sessionStorage.removeItem("rustyNimjiConsoleKey");
-    }
+  function setupInteractions() {
+    $("refreshProbeBtn").addEventListener("click", () => void triggerProbe());
 
-    const headers = {};
-    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-
-    const opts = { method: route.method, headers };
-    if (route.body) {
-      headers["Content-Type"] = "application/json";
-      opts.body = $("testerBody").value;
-    }
-
-    const btn = $("testerSendBtn");
-    const out = $("testerOutput");
-    const meta = $("testerMeta");
-    btn.disabled = true;
-    meta.textContent = "Sending...";
-    out.textContent = "";
-
-    const t0 = performance.now();
-    try {
-      const res = await fetch(path, opts);
-      const ctype = res.headers.get("content-type") || "";
-      if (route.stream && ctype.includes("text/event-stream") && res.body) {
-        meta.textContent = `HTTP ${res.status} · streaming...`;
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let raw = "";
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          raw += decoder.decode(value, { stream: true });
-          out.textContent = raw;
-          out.scrollTop = out.scrollHeight;
-        }
-        const elapsed = performance.now() - t0;
-        meta.textContent = `HTTP ${res.status} · SSE complete in ${formatMs(elapsed)}`;
-      } else {
-        const text = await res.text();
-        const elapsed = performance.now() - t0;
-        meta.textContent = `HTTP ${res.status} · ${formatMs(elapsed)}`;
-        try {
-          out.textContent = JSON.stringify(JSON.parse(text), null, 2);
-        } catch {
-          out.textContent = text;
-        }
-      }
-      void fetchTelemetry(true);
-    } catch (err) {
-      meta.textContent = "Request failed";
-      out.textContent = err instanceof Error ? err.message : String(err);
-    } finally {
-      btn.disabled = false;
-    }
-  }
-
-  async function runHealthProbeView() {
-    const btn = $("runHealthProbeBtn");
-    const grid = $("probeResultsGrid");
-    const raw = $("probeRawJson");
-    btn.disabled = true;
-    btn.textContent = "Running...";
-
-    const apiKey = $("testerApiKey").value.trim();
-    const authHeaders = apiKey ? { Authorization: `Bearer ${apiKey}` } : {};
-
-    async function timed(label, url, init = {}) {
-      const t0 = performance.now();
-      try {
-        const res = await fetch(url, init);
-        const json = await res.json().catch(() => null);
-        return {
-          label,
-          url,
-          ok: res.ok,
-          status: res.status,
-          ms: performance.now() - t0,
-          body: json,
-        };
-      } catch (err) {
-        return {
-          label,
-          url,
-          ok: false,
-          status: 0,
-          ms: performance.now() - t0,
-          body: { error: String(err) },
-        };
-      }
-    }
-
-    const results = await Promise.all([
-      timed("Gateway Health", "/health"),
-      timed("Active Upstream Probe", "/telemetry/probe", { method: "POST" }),
-      timed("Extension Bridge", "/api/v1/extension/status?probe=false", { headers: authHeaders }),
-    ]);
-
-    grid.innerHTML = results
-      .map(
-        (r) => `
-          <div class="probe-tile">
-            <strong>${escapeHtml(r.label)}</strong>
-            <span>${escapeHtml(r.url)}</span>
-            <span class="kpi-state ${r.ok ? "ok" : "err"}">HTTP ${r.status} · ${formatMs(r.ms)}</span>
-          </div>
-        `,
-      )
-      .join("");
-
-    raw.textContent = JSON.stringify(results, null, 2);
-    if (results[1]?.body?.ok && results[1].body.data) {
-      renderSnapshot(results[1].body.data);
-    }
-    btn.disabled = false;
-    btn.textContent = "Run Live Probe";
-  }
-
-  function setupEvents() {
-    // Top view switcher
-    document.querySelectorAll(".nav-tab").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const target = btn.dataset.view;
-        document.querySelectorAll(".nav-tab").forEach((b) => {
-          const active = b === btn;
-          b.classList.toggle("active", active);
-          b.setAttribute("aria-selected", String(active));
-        });
-        ["overview", "probe", "telemetry"].forEach((v) => {
-          $(`view-${v}`).classList.toggle("hidden", v !== target);
-        });
-        if (target === "probe") void runHealthProbeView();
-      });
-    });
-
-    // Time window segmented buttons
-    $("windowSegmented").addEventListener("click", (e) => {
-      const btn = e.target.closest(".seg-btn");
-      if (!btn) return;
-      selectedWindow = btn.dataset.window || "1H";
-      $("windowSegmented")
-        .querySelectorAll(".seg-btn")
-        .forEach((b) => b.classList.toggle("active", b === btn));
-      $("rangeCaption").textContent = WINDOW_CAPTIONS[selectedWindow] || WINDOW_CAPTIONS["1H"];
-    });
-
-    // Event category filter
-    $("eventFilterSegmented").addEventListener("click", (e) => {
-      const btn = e.target.closest(".seg-btn");
-      if (!btn) return;
-      selectedEventCat = btn.dataset.cat || "all";
-      $("eventFilterSegmented")
-        .querySelectorAll(".seg-btn")
-        .forEach((b) => b.classList.toggle("active", b === btn));
-      if (latestSnapshot) renderEvents(latestSnapshot.events);
-    });
-
-    // Section nav active highlight
-    document.querySelectorAll(".sec-link").forEach((link) => {
-      link.addEventListener("click", () => {
-        document.querySelectorAll(".sec-link").forEach((l) => l.classList.remove("active"));
-        link.classList.add("active");
-      });
-    });
-
-    // Route catalog selection
-    $("routeCatalog").addEventListener("click", (e) => {
-      const item = e.target.closest(".route-item");
-      if (!item) return;
-      selectedRouteIdx = Number(item.dataset.idx) || 0;
-      renderRouteCatalog();
-    });
-
-    // Buttons
-    $("refreshProbeBtn").addEventListener("click", () => void triggerLiveProbe());
-    $("testerSendBtn").addEventListener("click", () => void sendTesterRequest());
-    $("runHealthProbeBtn").addEventListener("click", () => void runHealthProbeView());
-
-    $("refreshAuthBtn").addEventListener("click", async () => {
-      const btn = $("refreshAuthBtn");
-      btn.disabled = true;
-      btn.textContent = "Refreshing...";
-      try {
-        const apiKey = $("testerApiKey").value.trim();
-        const headers = apiKey ? { Authorization: `Bearer ${apiKey}` } : {};
-        await fetch("/api/v1/auth/refresh", { method: "POST", headers });
-        await fetchTelemetry(true);
-      } finally {
-        btn.disabled = false;
-        btn.textContent = "Rotate & Refresh Auth";
-      }
-    });
-
-    $("copyTelemetryBtn").addEventListener("click", async () => {
-      const txt = $("rawTelemetryJson").textContent || "";
-      try {
-        await navigator.clipboard.writeText(txt);
-        $("copyTelemetryBtn").textContent = "Copied";
-        setTimeout(() => {
-          $("copyTelemetryBtn").textContent = "Copy JSON";
-        }, 1400);
-      } catch {
-        /* ignore */
-      }
-    });
-
-    $("downloadTelemetryBtn").addEventListener("click", () => {
-      const txt = $("rawTelemetryJson").textContent || "{}";
-      const blob = new Blob([txt], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `rusty-nimji-telemetry-${Date.now()}.json`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-    });
-
-    // Timeline bar hover tooltip
     const tooltip = $("barTooltip");
-    $("subsystemsList").addEventListener("mousemove", (e) => {
+    $("servicesList").addEventListener("mousemove", (e) => {
       const bar = e.target.closest(".t-bar");
       if (!bar) {
         tooltip.classList.add("hidden");
@@ -682,12 +337,13 @@
       const checks = Number(bar.dataset.checks);
       const errs = Number(bar.dataset.errors);
       const lat = Number(bar.dataset.lat);
-      const label =
+      const detail =
         st === "empty"
           ? "No samples recorded"
-          : `${st.toUpperCase()} · ${checks} checks · ${errs} errors · ${formatMs(lat)}`;
-      tooltip.innerHTML = `<strong>${escapeHtml(bar.dataset.sub)}</strong><br/>${formatShortClock(ts)}: ${escapeHtml(label)}`;
+          : `${st.toUpperCase()} · ${checks} checks · ${errs} err · ${formatMs(lat)}`;
+      tooltip.innerHTML = `<strong>${escapeHtml(bar.dataset.sub)}</strong><br/>${formatShortClock(ts)}: ${escapeHtml(detail)}`;
       tooltip.classList.remove("hidden");
+
       const tw = tooltip.offsetWidth || 240;
       const th = tooltip.offsetHeight || 48;
       const x =
@@ -702,24 +358,18 @@
       tooltip.style.top = `${y}px`;
     });
 
-    $("subsystemsList").addEventListener("mouseleave", () => {
+    $("servicesList").addEventListener("mouseleave", () => {
       tooltip.classList.add("hidden");
     });
   }
 
   function init() {
-    const savedKey = window.sessionStorage.getItem("rustyNimjiConsoleKey");
-    if (savedKey) $("testerApiKey").value = savedKey;
-
-    renderRouteCatalog();
-    setupEvents();
+    setupInteractions();
     void fetchTelemetry(false);
 
-    // Smooth 1s uptime counter tick between 5s telemetry polls
     window.setInterval(() => {
       if (bootEpochMs) {
-        const elapsed = (Date.now() - bootEpochMs) / 1000;
-        $("kpiUptime").textContent = formatDuration(elapsed);
+        $("kpiUptime").textContent = formatDuration((Date.now() - bootEpochMs) / 1000);
       }
     }, 1000);
 
