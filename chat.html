@@ -333,18 +333,160 @@
         cursor: pointer;
       }
 
+      .topbar-right {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-shrink: 0;
+      }
+
       .chat-heading {
         font-size: 14.5px;
         font-weight: 700;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
+        cursor: pointer;
+        padding: 3px 6px;
+        border-radius: 6px;
       }
 
-      .topbar-right {
+      .chat-heading:hover {
+        background: var(--bg);
+      }
+
+      .title-edit-input {
+        font-family: inherit;
+        font-size: 14px;
+        font-weight: 600;
+        color: var(--ink);
+        border: 1px solid var(--accent);
+        background: var(--surface);
+        border-radius: 7px;
+        padding: 3px 8px;
+        outline: none;
+        width: 240px;
+        max-width: 45vw;
+      }
+
+      .top-action-btn {
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--ink-secondary);
+        font-family: inherit;
+        font-size: 12px;
+        font-weight: 600;
+        padding: 5px 9px;
+        border-radius: 7px;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: border-color 140ms ease, color 140ms ease, background-color 140ms ease;
+      }
+
+      .top-action-btn:hover:not(:disabled) {
+        border-color: var(--border-strong);
+        color: var(--ink);
+        background: var(--surface-muted);
+      }
+
+      .top-action-btn.active {
+        border-color: var(--accent-border);
+        background: var(--accent-soft);
+        color: var(--accent);
+      }
+
+      .top-action-btn.danger:hover:not(:disabled) {
+        border-color: var(--err-border);
+        background: var(--err-soft);
+        color: var(--err);
+      }
+
+      .top-action-btn:disabled {
+        opacity: 0.42;
+        cursor: not-allowed;
+      }
+
+      .session-pin-tag {
+        color: var(--accent);
+        font-size: 11px;
+        flex-shrink: 0;
+      }
+
+      .session-actions {
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+        flex-shrink: 0;
+      }
+
+      .user-msg-actions {
         display: flex;
         align-items: center;
         gap: 10px;
+        margin-top: 2px;
+        padding-right: 4px;
+        opacity: 0;
+        transition: opacity 140ms ease;
+      }
+
+      .msg-row.user:hover .user-msg-actions,
+      .msg-row.user:focus-within .user-msg-actions {
+        opacity: 1;
+      }
+
+      .inline-edit-box {
+        width: min(640px, 86vw);
+        background: var(--surface);
+        border: 1.5px solid var(--accent);
+        border-radius: 12px;
+        padding: 10px 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .inline-edit-textarea {
+        width: 100%;
+        min-height: 68px;
+        max-height: 220px;
+        resize: vertical;
+        border: none;
+        outline: none;
+        font-family: inherit;
+        font-size: 14px;
+        line-height: 1.5;
+        color: var(--ink);
+        background: transparent;
+      }
+
+      .inline-edit-actions {
+        display: flex;
+        justify-content: flex-end;
+        gap: 8px;
+      }
+
+      .toast {
+        position: fixed;
+        right: 22px;
+        bottom: 22px;
+        z-index: 80;
+        background: #1b1e25;
+        color: #f8fafc;
+        font-size: 12.5px;
+        font-weight: 500;
+        padding: 9px 14px;
+        border-radius: 10px;
+        box-shadow: 0 10px 28px rgba(15, 23, 42, 0.24);
+        max-width: min(360px, calc(100vw - 32px));
+        transition: opacity 180ms ease, transform 180ms ease;
+      }
+
+      .toast.err {
+        background: var(--err);
+      }
+
+      .toast.ok {
+        background: #065f46;
       }
 
       .mode-indicator {
@@ -1210,8 +1352,12 @@
         .starter-grid {
           grid-template-columns: 1fr;
         }
-        .mode-indicator {
+        .mode-indicator,
+        .hide-mobile {
           display: none;
+        }
+        .user-msg-actions {
+          opacity: 1;
         }
       }
     </style>
@@ -1249,10 +1395,17 @@
         <header class="topbar">
           <div class="topbar-left">
             <button class="mobile-menu-btn" id="menuBtn" type="button" aria-label="Menu">☰</button>
-            <span class="chat-heading" id="chatHeading">New Chat</span>
+            <span class="chat-heading" id="chatHeading" title="Click to rename conversation">New Chat</span>
+            <input type="text" class="title-edit-input hidden" id="titleEditInput" maxlength="90" />
           </div>
           <div class="topbar-right">
-            <span class="mode-indicator" id="modeIndicator">POST /api/v1/chat/stream</span>
+            <button type="button" class="top-action-btn" id="undoBtn" title="Undo last turn" disabled>↶ Undo</button>
+            <button type="button" class="top-action-btn" id="redoBtn" title="Redo undone turn" disabled>↷ Redo</button>
+            <button type="button" class="top-action-btn hide-mobile" id="pinBtn" title="Pin conversation on Gemini">Pin</button>
+            <button type="button" class="top-action-btn hide-mobile" id="renameBtn" title="Rename conversation on Gemini">Rename</button>
+            <button type="button" class="top-action-btn hide-mobile" id="exportBtn" title="Export conversation as Markdown">Export</button>
+            <button type="button" class="top-action-btn danger" id="deleteChatBtn" title="Delete locally and from Gemini">Delete</button>
+            <span class="mode-indicator hidden" id="modeIndicator">POST /api/v1/chat/stream</span>
           </div>
         </header>
 
@@ -1353,6 +1506,9 @@
       <img id="lightboxImg" alt="Full resolution preview" />
     </div>
 
+    <!-- Status Toast -->
+    <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+
     <script>
       (() => {
         "use strict";
@@ -1405,6 +1561,16 @@
         let selectedModelId = localStorage.getItem("nimji_workspace_model_id_v2") || "";
         let pendingFile = null; // { file, previewUrl, metaText }
         let activeController = null;
+        let editingMsgIdx = null;
+        let toastTimer = null;
+
+        function showToast(msg, kind = "") {
+          const el = $("toast");
+          el.textContent = msg;
+          el.className = `toast${kind ? " " + kind : ""}`;
+          if (toastTimer) window.clearTimeout(toastTimer);
+          toastTimer = window.setTimeout(() => el.classList.add("hidden"), 3400);
+        }
 
         function loadSettings() {
           try {
@@ -1441,11 +1607,30 @@
           const conv = {
             id: `sess-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             title: "New Chat",
+            pinned: false,
+            geminiConversationId: null,
             messages: [],
+            redoStack: [],
             updatedAt: Date.now(),
           };
           conversations.unshift(conv);
           persistConversations();
+          return conv;
+        }
+
+        function ensureConvShape(conv) {
+          if (!Array.isArray(conv.messages)) conv.messages = [];
+          if (!Array.isArray(conv.redoStack)) conv.redoStack = [];
+          if (typeof conv.pinned !== "boolean") conv.pinned = false;
+          if (!conv.geminiConversationId) {
+            for (let i = conv.messages.length - 1; i >= 0; i--) {
+              const cid = conv.messages[i]?.conversation?.conversation_id;
+              if (cid) {
+                conv.geminiConversationId = cid;
+                break;
+              }
+            }
+          }
           return conv;
         }
 
@@ -1455,7 +1640,26 @@
             conv = createConversation();
             activeConvId = conv.id;
           }
-          return conv;
+          return ensureConvShape(conv);
+        }
+
+        function sortedConversations() {
+          return [...conversations].sort((a, b) => {
+            if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+            return (b.updatedAt || 0) - (a.updatedAt || 0);
+          });
+        }
+
+        function updateTopbarControls() {
+          const conv = getActiveConv();
+          const hasTurns = conv.messages.some((m) => m.role === "user");
+          const hasRedo = Array.isArray(conv.redoStack) && conv.redoStack.length > 0;
+          const busy = Boolean(activeController);
+          $("undoBtn").disabled = busy || !hasTurns;
+          $("redoBtn").disabled = busy || !hasRedo;
+          $("pinBtn").classList.toggle("active", Boolean(conv.pinned));
+          $("pinBtn").textContent = conv.pinned ? "Pinned" : "Pin";
+          $("exportBtn").disabled = conv.messages.length === 0;
         }
 
         function authHeaders(extra = {}) {
@@ -1600,12 +1804,16 @@
 
         function renderSidebar() {
           const list = $("sessionList");
-          list.innerHTML = conversations
+          list.innerHTML = sortedConversations()
             .map(
               (c) => `
                 <div class="session-item ${c.id === activeConvId ? "active" : ""}" data-id="${escapeHtml(c.id)}">
+                  ${c.pinned ? '<span class="session-pin-tag" title="Pinned">★</span>' : ""}
                   <span class="session-title">${escapeHtml(c.title)}</span>
-                  <button type="button" class="session-del" data-del="${escapeHtml(c.id)}" title="Delete chat">×</button>
+                  <span class="session-actions">
+                    <button type="button" class="session-del" data-pin="${escapeHtml(c.id)}" title="${c.pinned ? "Unpin" : "Pin"} chat">${c.pinned ? "★" : "☆"}</button>
+                    <button type="button" class="session-del" data-del="${escapeHtml(c.id)}" title="Delete locally & on Gemini">×</button>
+                  </span>
                 </div>
               `,
             )
@@ -1615,6 +1823,7 @@
         function renderMessages() {
           const conv = getActiveConv();
           $("chatHeading").textContent = conv.title;
+          updateTopbarControls();
           const inner = $("messagesInner");
           inner.innerHTML = "";
 
@@ -1623,7 +1832,7 @@
             welcome.className = "welcome";
             welcome.innerHTML = `
               <h1>Rusty Nimji Workspace</h1>
-              <p>Streaming chat, reasoning traces, vision uploads, Google image search, and full-res image generation.</p>
+              <p>Streaming chat, live Gemini model picker, edit &amp; undo controls, vision uploads, image search, and full-res generation.</p>
               <div class="starter-grid">
                 ${STARTERS.map(
                   (s, i) => `
@@ -1639,19 +1848,92 @@
             return;
           }
 
-          for (const msg of conv.messages) {
-            inner.appendChild(buildMessageNode(msg));
-          }
+          conv.messages.forEach((msg, idx) => {
+            inner.appendChild(buildMessageNode(msg, idx, conv.messages.length));
+          });
           scrollToBottom();
         }
 
-        function buildMessageNode(msg) {
+        function getTurnIndexForMessage(conv, msgIdx) {
+          let turn = 0;
+          for (let i = 0; i < msgIdx; i++) {
+            if (conv.messages[i]?.role === "user") turn++;
+          }
+          return turn;
+        }
+
+        function getParentConversationBefore(conv, userMsgIdx) {
+          const nextBot = conv.messages[userMsgIdx + 1];
+          if (nextBot?.role === "assistant" && nextBot.parentConversation) {
+            return nextBot.parentConversation;
+          }
+          for (let i = userMsgIdx - 1; i >= 0; i--) {
+            const m = conv.messages[i];
+            if (m?.role === "assistant" && m.conversation?.conversation_id) {
+              return m.conversation;
+            }
+          }
+          return null;
+        }
+
+        function buildMessageNode(msg, msgIdx, totalLen) {
           const row = document.createElement("div");
           row.className = `msg-row ${msg.role}${msg.isError ? " error" : ""}`;
-          const bubble = document.createElement("div");
-          bubble.className = "bubble";
 
           if (msg.role === "user") {
+            if (editingMsgIdx === msgIdx) {
+              const box = document.createElement("div");
+              box.className = "inline-edit-box";
+              const ta = document.createElement("textarea");
+              ta.className = "inline-edit-textarea";
+              ta.value = msg.text || "";
+              const actions = document.createElement("div");
+              actions.className = "inline-edit-actions";
+
+              const cancelBtn = document.createElement("button");
+              cancelBtn.type = "button";
+              cancelBtn.className = "btn-secondary";
+              cancelBtn.textContent = "Cancel";
+              cancelBtn.addEventListener("click", () => {
+                editingMsgIdx = null;
+                renderMessages();
+              });
+
+              const saveBtn = document.createElement("button");
+              saveBtn.type = "button";
+              saveBtn.className = "send-btn";
+              saveBtn.textContent = "Save & Send";
+              saveBtn.addEventListener("click", () => {
+                const updated = ta.value.trim();
+                if (!updated) return;
+                void editAndResendFrom(msgIdx, updated);
+              });
+
+              ta.addEventListener("keydown", (e) => {
+                if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                  e.preventDefault();
+                  const updated = ta.value.trim();
+                  if (updated) void editAndResendFrom(msgIdx, updated);
+                } else if (e.key === "Escape") {
+                  editingMsgIdx = null;
+                  renderMessages();
+                }
+              });
+
+              actions.appendChild(cancelBtn);
+              actions.appendChild(saveBtn);
+              box.appendChild(ta);
+              box.appendChild(actions);
+              row.appendChild(box);
+              requestAnimationFrame(() => {
+                ta.focus();
+                ta.setSelectionRange(ta.value.length, ta.value.length);
+              });
+              return row;
+            }
+
+            const bubble = document.createElement("div");
+            bubble.className = "bubble";
             if (msg.attachedPreview) {
               const img = document.createElement("img");
               img.className = "user-attach-preview";
@@ -1663,7 +1945,50 @@
             p.style.whiteSpace = "pre-wrap";
             p.textContent = msg.text || "";
             bubble.appendChild(p);
-          } else {
+            row.appendChild(bubble);
+
+            if (!activeController) {
+              const uAct = document.createElement("div");
+              uAct.className = "user-msg-actions";
+
+              const editBtn = document.createElement("button");
+              editBtn.type = "button";
+              editBtn.className = "msg-action-btn";
+              editBtn.textContent = "Edit";
+              editBtn.addEventListener("click", () => {
+                editingMsgIdx = msgIdx;
+                renderMessages();
+              });
+              uAct.appendChild(editBtn);
+
+              const copyBtn = document.createElement("button");
+              copyBtn.type = "button";
+              copyBtn.className = "msg-action-btn";
+              copyBtn.textContent = "Copy";
+              copyBtn.addEventListener("click", async () => {
+                try {
+                  await navigator.clipboard.writeText(msg.text || "");
+                  copyBtn.textContent = "Copied";
+                  setTimeout(() => (copyBtn.textContent = "Copy"), 1200);
+                } catch {}
+              });
+              uAct.appendChild(copyBtn);
+
+              const delFromBtn = document.createElement("button");
+              delFromBtn.type = "button";
+              delFromBtn.className = "msg-action-btn";
+              delFromBtn.textContent = "Delete from here";
+              delFromBtn.addEventListener("click", () => void deleteFromTurn(msgIdx));
+              uAct.appendChild(delFromBtn);
+
+              row.appendChild(uAct);
+            }
+            return row;
+          }
+
+          const bubble = document.createElement("div");
+          bubble.className = "bubble";
+          {
             if (msg.thought) {
               const details = document.createElement("details");
               details.className = "thought-box";
@@ -1754,6 +2079,23 @@
                   } catch {}
                 });
                 foot.appendChild(copyBtn);
+              }
+              if (!msg.streaming && !activeController && msgIdx > 0) {
+                const regenBtn = document.createElement("button");
+                regenBtn.type = "button";
+                regenBtn.className = "msg-action-btn";
+                regenBtn.textContent = "Regenerate";
+                regenBtn.addEventListener("click", () => void regenerateAssistantAt(msgIdx));
+                foot.appendChild(regenBtn);
+
+                if (msgIdx === totalLen - 1) {
+                  const undoBtn = document.createElement("button");
+                  undoBtn.type = "button";
+                  undoBtn.className = "msg-action-btn";
+                  undoBtn.textContent = "Undo";
+                  undoBtn.addEventListener("click", () => void undoLastTurn());
+                  foot.appendChild(undoBtn);
+                }
               }
               bubble.appendChild(foot);
             }
@@ -2094,9 +2436,311 @@
             btn.textContent = "Send";
             btn.classList.remove("stop");
           }
+          updateTopbarControls();
         }
 
-        async function sendMessage(overridePrompt = null) {
+        async function deleteConversationById(id) {
+          if (activeController && id === activeConvId) {
+            activeController.abort();
+          }
+          const target = conversations.find((c) => c.id === id);
+          if (!target) return;
+          ensureConvShape(target);
+
+          const qs = new URLSearchParams({ delete_remote: "true" });
+          if (target.geminiConversationId) {
+            qs.set("conversation_id", target.geminiConversationId);
+          }
+
+          conversations = conversations.filter((c) => c.id !== id);
+          if (activeConvId === id) {
+            editingMsgIdx = null;
+            activeConvId = sortedConversations()[0]?.id || createConversation().id;
+          }
+          persistConversations();
+          renderSidebar();
+          renderMessages();
+
+          try {
+            const res = await fetch(
+              `${settings.apiUrl}/api/v1/sessions/${encodeURIComponent(id)}?${qs.toString()}`,
+              { method: "DELETE", headers: authHeaders() },
+            );
+            const json = await res.json().catch(() => null);
+            if (res.ok && json?.ok) {
+              if (json.data?.deleted_remote) {
+                showToast("Deleted locally & from Gemini", "ok");
+              } else if (json.data?.remote_error) {
+                showToast(`Deleted locally (Gemini: ${json.data.remote_error})`, "err");
+              } else {
+                showToast("Conversation cleared");
+              }
+            } else {
+              showToast(`Deleted locally (HTTP ${res.status})`, "err");
+            }
+          } catch {
+            showToast("Deleted locally (server unreachable)", "err");
+          }
+        }
+
+        async function renameConversation(conv, newTitle) {
+          const clean = newTitle.trim();
+          if (!clean || clean === conv.title) return;
+          conv.title = clean;
+          conv.updatedAt = Date.now();
+          persistConversations();
+          renderSidebar();
+          $("chatHeading").textContent = conv.title;
+
+          try {
+            const res = await fetch(
+              `${settings.apiUrl}/api/v1/sessions/${encodeURIComponent(conv.id)}`,
+              {
+                method: "PATCH",
+                headers: authHeaders({ "Content-Type": "application/json" }),
+                body: JSON.stringify({
+                  title: clean,
+                  conversation_id: conv.geminiConversationId || undefined,
+                  sync_remote: true,
+                }),
+              },
+            );
+            const json = await res.json().catch(() => null);
+            if (res.ok && json?.ok) {
+              if (json.data?.synced_remote) {
+                showToast("Renamed locally & on Gemini", "ok");
+              } else if (json.data?.remote_error) {
+                showToast(`Renamed locally (Gemini: ${json.data.remote_error})`, "err");
+              } else {
+                showToast("Conversation renamed");
+              }
+            }
+          } catch {
+            showToast("Renamed locally");
+          }
+        }
+
+        async function togglePinConversation(id) {
+          const conv = conversations.find((c) => c.id === id);
+          if (!conv) return;
+          ensureConvShape(conv);
+          conv.pinned = !conv.pinned;
+          persistConversations();
+          renderSidebar();
+          updateTopbarControls();
+
+          try {
+            const res = await fetch(
+              `${settings.apiUrl}/api/v1/sessions/${encodeURIComponent(conv.id)}`,
+              {
+                method: "PATCH",
+                headers: authHeaders({ "Content-Type": "application/json" }),
+                body: JSON.stringify({
+                  pinned: conv.pinned,
+                  conversation_id: conv.geminiConversationId || undefined,
+                  sync_remote: true,
+                }),
+              },
+            );
+            const json = await res.json().catch(() => null);
+            if (res.ok && json?.ok && json.data?.synced_remote) {
+              showToast(conv.pinned ? "Pinned on Gemini" : "Unpinned on Gemini", "ok");
+            } else {
+              showToast(conv.pinned ? "Pinned conversation" : "Unpinned conversation");
+            }
+          } catch {
+            showToast(conv.pinned ? "Pinned locally" : "Unpinned locally");
+          }
+        }
+
+        async function undoLastTurn() {
+          if (activeController) return;
+          const conv = getActiveConv();
+          let lastUserIdx = -1;
+          for (let i = conv.messages.length - 1; i >= 0; i--) {
+            if (conv.messages[i].role === "user") {
+              lastUserIdx = i;
+              break;
+            }
+          }
+          if (lastUserIdx === -1) return;
+
+          const removed = conv.messages.splice(lastUserIdx);
+          conv.redoStack.push(removed);
+          editingMsgIdx = null;
+
+          const undoneUser = removed.find((m) => m.role === "user");
+          if (undoneUser?.text && !$("promptInput").value.trim()) {
+            $("promptInput").value = undoneUser.text;
+            autoResizeTextarea();
+          }
+
+          persistConversations();
+          renderMessages();
+
+          try {
+            const res = await fetch(
+              `${settings.apiUrl}/api/v1/sessions/${encodeURIComponent(conv.id)}/undo`,
+              {
+                method: "POST",
+                headers: authHeaders({ "Content-Type": "application/json" }),
+                body: JSON.stringify({
+                  delete_remote_if_empty: false,
+                  conversation_id: conv.geminiConversationId || undefined,
+                }),
+              },
+            );
+            const json = await res.json().catch(() => null);
+            if (res.ok && json?.ok && json.data?.synced_remote) {
+              showToast("Undid turn & synced Gemini pointer", "ok");
+            } else {
+              showToast("Undid last turn — press Redo to restore");
+            }
+          } catch {
+            showToast("Undid last turn locally");
+          }
+        }
+
+        async function redoLastTurn() {
+          if (activeController) return;
+          const conv = getActiveConv();
+          if (!conv.redoStack.length) return;
+
+          const restored = conv.redoStack.pop();
+          conv.messages.push(...restored);
+          editingMsgIdx = null;
+          persistConversations();
+          renderMessages();
+
+          try {
+            const res = await fetch(
+              `${settings.apiUrl}/api/v1/sessions/${encodeURIComponent(conv.id)}/redo`,
+              { method: "POST", headers: authHeaders() },
+            );
+            const json = await res.json().catch(() => null);
+            if (res.ok && json?.ok && json.data?.synced_remote) {
+              showToast("Restored turn & synced Gemini", "ok");
+            } else {
+              showToast("Restored undone turn");
+            }
+          } catch {
+            showToast("Restored turn locally");
+          }
+        }
+
+        async function deleteFromTurn(userMsgIdx) {
+          if (activeController) return;
+          const conv = getActiveConv();
+          if (userMsgIdx < 0 || userMsgIdx >= conv.messages.length) return;
+
+          const turnIndex = getTurnIndexForMessage(conv, userMsgIdx);
+          const parentConv = getParentConversationBefore(conv, userMsgIdx);
+          const removed = conv.messages.splice(userMsgIdx);
+          conv.redoStack.push(removed);
+          editingMsgIdx = null;
+          persistConversations();
+          renderMessages();
+
+          try {
+            const res = await fetch(
+              `${settings.apiUrl}/api/v1/sessions/${encodeURIComponent(conv.id)}/rewind`,
+              {
+                method: "POST",
+                headers: authHeaders({ "Content-Type": "application/json" }),
+                body: JSON.stringify({
+                  turn_index: turnIndex,
+                  parent_conversation: parentConv || undefined,
+                  delete_remote_if_empty: turnIndex === 0,
+                  conversation_id: conv.geminiConversationId || undefined,
+                }),
+              },
+            );
+            const json = await res.json().catch(() => null);
+            if (res.ok && json?.ok) {
+              if (json.data?.deleted_remote) {
+                conv.geminiConversationId = null;
+                persistConversations();
+                showToast("Removed & deleted empty chat from Gemini", "ok");
+              } else if (json.data?.synced_remote) {
+                showToast("Rewound branch on Gemini — press Redo to restore", "ok");
+              } else {
+                showToast("Removed messages — press Redo to restore");
+              }
+            }
+          } catch {
+            showToast("Removed messages locally");
+          }
+        }
+
+        async function editAndResendFrom(userMsgIdx, newPrompt) {
+          if (activeController) return;
+          const conv = getActiveConv();
+          const turnIndex = getTurnIndexForMessage(conv, userMsgIdx);
+          const parentConv = getParentConversationBefore(conv, userMsgIdx);
+
+          const removed = conv.messages.splice(userMsgIdx);
+          conv.redoStack.push(removed);
+          editingMsgIdx = null;
+          persistConversations();
+          renderMessages();
+
+          try {
+            await fetch(
+              `${settings.apiUrl}/api/v1/sessions/${encodeURIComponent(conv.id)}/rewind`,
+              {
+                method: "POST",
+                headers: authHeaders({ "Content-Type": "application/json" }),
+                body: JSON.stringify({
+                  turn_index: turnIndex,
+                  parent_conversation: parentConv || undefined,
+                  delete_remote_if_empty: turnIndex === 0,
+                  conversation_id: conv.geminiConversationId || undefined,
+                }),
+              },
+            );
+            if (turnIndex === 0) {
+              conv.geminiConversationId = null;
+            }
+          } catch {}
+
+          setMode("chat");
+          await sendMessage(newPrompt, parentConv || (turnIndex === 0 ? {} : null));
+        }
+
+        async function regenerateAssistantAt(botMsgIdx) {
+          if (activeController) return;
+          const conv = getActiveConv();
+          let userIdx = botMsgIdx - 1;
+          while (userIdx >= 0 && conv.messages[userIdx].role !== "user") {
+            userIdx--;
+          }
+          if (userIdx < 0) return;
+          const origPrompt = conv.messages[userIdx]?.text;
+          if (!origPrompt) return;
+          await editAndResendFrom(userIdx, origPrompt);
+        }
+
+        function exportActiveConversation() {
+          const conv = getActiveConv();
+          if (!conv.messages.length) return;
+          const lines = [`# ${conv.title}`, ""];
+          for (const m of conv.messages) {
+            lines.push(m.role === "user" ? "## User" : "## Rusty Nimji");
+            lines.push("");
+            lines.push(m.text || "");
+            lines.push("");
+          }
+          const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = `${(conv.title || "chat").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "chat"}.md`;
+          a.click();
+          URL.revokeObjectURL(url);
+          showToast("Exported Markdown");
+        }
+
+        async function sendMessage(overridePrompt = null, explicitParentConv = null) {
           if (activeController) {
             activeController.abort();
             return;
@@ -2106,6 +2750,8 @@
           if (!prompt && !pendingFile) return;
 
           const conv = getActiveConv();
+          conv.redoStack = [];
+          editingMsgIdx = null;
           if (conv.messages.length === 0) {
             conv.title = (prompt || pendingFile?.file?.name || "Image Chat").slice(0, 42);
             renderSidebar();
@@ -2232,6 +2878,9 @@
               if (activeModelObj?.id) {
                 chatPayload.model = activeModelObj.id;
               }
+              if (explicitParentConv !== null) {
+                chatPayload.parent_conversation = explicitParentConv;
+              }
 
               const res = await fetch(`${settings.apiUrl}/api/v1/chat/stream`, {
                 method: "POST",
@@ -2278,6 +2927,15 @@
                   if (!botMsg.text && payload.text) botMsg.text = payload.text;
                   if (!botMsg.thought && payload.thought) botMsg.thought = payload.thought;
                   botMsg.sources = payload.sources || [];
+                  if (payload.parent_conversation) {
+                    botMsg.parentConversation = payload.parent_conversation;
+                  }
+                  if (payload.conversation) {
+                    botMsg.conversation = payload.conversation;
+                    if (payload.conversation.conversation_id) {
+                      conv.geminiConversationId = payload.conversation.conversation_id;
+                    }
+                  }
                 } else if (ev === "error") {
                   throw new Error(payload.message || payload.code || "Stream error");
                 }
@@ -2343,31 +3001,68 @@
           });
 
           $("sessionList").addEventListener("click", async (e) => {
+            const pinBtn = e.target.closest("[data-pin]");
+            if (pinBtn) {
+              e.stopPropagation();
+              await togglePinConversation(pinBtn.getAttribute("data-pin"));
+              return;
+            }
             const delBtn = e.target.closest("[data-del]");
             if (delBtn) {
               e.stopPropagation();
-              const id = delBtn.getAttribute("data-del");
-              conversations = conversations.filter((c) => c.id !== id);
-              fetch(`${settings.apiUrl}/api/v1/sessions/${encodeURIComponent(id)}`, {
-                method: "DELETE",
-                headers: authHeaders(),
-              }).catch(() => {});
-              if (activeConvId === id) {
-                activeConvId = conversations[0]?.id || createConversation().id;
-              }
-              persistConversations();
-              renderSidebar();
-              renderMessages();
+              await deleteConversationById(delBtn.getAttribute("data-del"));
               return;
             }
             const item = e.target.closest(".session-item");
             if (item) {
+              editingMsgIdx = null;
               activeConvId = item.getAttribute("data-id");
               renderSidebar();
               renderMessages();
               $("sidebar").classList.remove("open");
             }
           });
+
+          const startTitleRename = () => {
+            const conv = getActiveConv();
+            const heading = $("chatHeading");
+            const inp = $("titleEditInput");
+            inp.value = conv.title;
+            heading.classList.add("hidden");
+            inp.classList.remove("hidden");
+            inp.focus();
+            inp.select();
+          };
+
+          const commitTitleRename = async (save) => {
+            const heading = $("chatHeading");
+            const inp = $("titleEditInput");
+            if (inp.classList.contains("hidden")) return;
+            const val = inp.value;
+            inp.classList.add("hidden");
+            heading.classList.remove("hidden");
+            if (save) {
+              await renameConversation(getActiveConv(), val);
+            }
+          };
+
+          $("chatHeading").addEventListener("click", startTitleRename);
+          $("renameBtn").addEventListener("click", startTitleRename);
+          $("titleEditInput").addEventListener("keydown", (e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              void commitTitleRename(true);
+            } else if (e.key === "Escape") {
+              void commitTitleRename(false);
+            }
+          });
+          $("titleEditInput").addEventListener("blur", () => void commitTitleRename(true));
+
+          $("undoBtn").addEventListener("click", () => void undoLastTurn());
+          $("redoBtn").addEventListener("click", () => void redoLastTurn());
+          $("pinBtn").addEventListener("click", () => void togglePinConversation(activeConvId));
+          $("exportBtn").addEventListener("click", exportActiveConversation);
+          $("deleteChatBtn").addEventListener("click", () => void deleteConversationById(activeConvId));
 
           $("messagesInner").addEventListener("click", (e) => {
             const card = e.target.closest("[data-starter]");

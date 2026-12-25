@@ -313,10 +313,55 @@ data: {"code":"SIGNED_OUT_SESSION","message":"..."}
 ```
 
 #### `GET /api/v1/sessions/{id}`
-Returns the stored `conversation` handles for `{id}`.
+Returns the stored `conversation` handles, metadata (`title`, `pinned`), `turn_count`, `can_undo`, `can_redo`, and recorded `turns` checkpoints for `{id}`.
+
+#### `PATCH /api/v1/sessions/{id}`
+Renames and/or pins/unpins a conversation locally and syncs to `gemini.google.com` (`UpdateConversation` / `MUAZcd` and `BatchPinConversations` / `YRqng`).
+
+Request body:
+```json
+{
+  "title": "Project Architecture Notes",
+  "pinned": true,
+  "conversation_id": "c_optional_fallback",
+  "sync_remote": true
+}
+```
 
 #### `DELETE /api/v1/sessions/{id}`
-Clears stored conversation memory for `{id}` (both memory cache and disk file).
+Permanently deletes the conversation on `gemini.google.com` (`DeleteConversation` / `GzXR5e`) and clears local session memory/disk state.
+- Query params:
+  - `delete_remote` (boolean, default `true`): set `false` to clear only local session state.
+  - `conversation_id` (optional string `c_...`): fallback Gemini conversation ID if local state was cleared or restarted.
+
+Response:
+```json
+{
+  "ok": true,
+  "data": {
+    "session_id": "user-42",
+    "conversation_id": "c_...",
+    "cleared": true,
+    "deleted_remote": true
+  }
+}
+```
+
+#### `POST /api/v1/sessions/{id}/undo`
+Rolls back the most recent turn onto `redo_stack`, restores its parent Gemini conversation handles, and updates Gemini's active turn pointer (`MarkLastConversationTurn` / `kOWVAe`). Optional JSON body `{ "delete_remote_if_empty": true, "conversation_id": "c_..." }` also deletes the remote Gemini chat if undoing turn 0 leaves the session empty.
+
+#### `POST /api/v1/sessions/{id}/redo`
+Restores the most recently undone turn from `redo_stack` and updates Gemini's active turn pointer (`kOWVAe`).
+
+#### `POST /api/v1/sessions/{id}/rewind`
+Rewinds session history to just before `turn_index` (used for editing a previous user prompt, regenerating an assistant reply, or truncating from a specific message).
+```json
+{
+  "turn_index": 1,
+  "parent_conversation": { "conversation_id": "c_...", "response_id": "r_...", "choice_id": "rc_..." },
+  "delete_remote_if_empty": false
+}
+```
 
 ---
 

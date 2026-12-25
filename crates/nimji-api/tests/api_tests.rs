@@ -163,6 +163,7 @@ async fn chat_rejects_empty_prompt_and_session_and_sync_validation() {
 
     // /api/v1/auth/sync rejects incomplete credentials with 400 BAD_REQUEST
     let sync_bad = app
+        .clone()
         .oneshot(
             Request::post("/api/v1/auth/sync")
                 .header("content-type", "application/json")
@@ -174,6 +175,61 @@ async fn chat_rejects_empty_prompt_and_session_and_sync_validation() {
         .await
         .unwrap();
     assert_eq!(sync_bad.status(), StatusCode::BAD_REQUEST);
+
+    // PATCH /api/v1/sessions/demo updates metadata locally and rejects empty payloads
+    let patch_empty = app
+        .clone()
+        .oneshot(
+            Request::patch("/api/v1/sessions/demo")
+                .header("content-type", "application/json")
+                .body(Body::from(json!({}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(patch_empty.status(), StatusCode::BAD_REQUEST);
+
+    let patch_ok = app
+        .clone()
+        .oneshot(
+            Request::patch("/api/v1/sessions/demo")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "title": "My Renamed Chat", "pinned": true, "sync_remote": false })
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(patch_ok.status(), StatusCode::OK);
+    let patch_json = body_json(patch_ok).await;
+    assert_eq!(patch_json["data"]["title"], "My Renamed Chat");
+    assert_eq!(patch_json["data"]["pinned"], true);
+
+    // POST /api/v1/sessions/demo/undo & /redo on empty session report changed: false cleanly
+    let undo_res = app
+        .clone()
+        .oneshot(
+            Request::post("/api/v1/sessions/demo/undo")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(undo_res.status(), StatusCode::OK);
+    assert_eq!(body_json(undo_res).await["data"]["changed"], false);
+
+    let redo_res = app
+        .oneshot(
+            Request::post("/api/v1/sessions/demo/redo")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(redo_res.status(), StatusCode::OK);
+    assert_eq!(body_json(redo_res).await["data"]["changed"], false);
 }
 
 #[tokio::test]

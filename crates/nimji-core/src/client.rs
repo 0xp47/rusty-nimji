@@ -1,5 +1,9 @@
 use crate::auth::{check_gemini_session_auth, rotate_google_cookies, run_batchexecute_keepalive};
 use crate::config::{random_req_id, validate_config};
+use crate::conversations::{
+    delete_remote_conversation, mark_remote_last_turn, pin_remote_conversation,
+    rename_remote_conversation,
+};
 use crate::error::{NimjiError, Result, redact_error_body};
 use crate::images::{download_images, upgrade_gg_dl_urls, upload_image_bytes, upload_image_file};
 use crate::models::fetch_available_models;
@@ -393,6 +397,102 @@ impl NimjiClient {
         let cfg = self.snapshot_config().await;
         validate_config(&cfg)?;
         upload_image_file(&self.http, &cfg, file_path).await
+    }
+
+    /// Permanently deletes a conversation (`c_...`) on `gemini.google.com` (`DeleteConversation` / `GzXR5e`).
+    pub async fn delete_conversation(&self, conversation_id: &str) -> Result<()> {
+        let cfg = self.snapshot_config().await;
+        validate_config(&cfg)?;
+        match delete_remote_conversation(&self.http, &cfg, conversation_id).await {
+            Ok(op) => {
+                self.merge_incoming_cookies(&op.set_cookies).await;
+                Ok(())
+            }
+            Err(NimjiError::SignedOutSession(_)) => {
+                let refreshed = self.refresh_session().await;
+                if refreshed.signed_in {
+                    let fresh_cfg = self.snapshot_config().await;
+                    let op =
+                        delete_remote_conversation(&self.http, &fresh_cfg, conversation_id).await?;
+                    self.merge_incoming_cookies(&op.set_cookies).await;
+                    return Ok(());
+                }
+                Err(NimjiError::SignedOutSession(
+                    refreshed.reason.unwrap_or_else(|| {
+                        "Session is signed out; sync cookies to delete on Gemini.".to_string()
+                    }),
+                ))
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Renames a conversation (`c_...`) on `gemini.google.com` (`UpdateConversation` / `MUAZcd`).
+    pub async fn rename_conversation(&self, conversation_id: &str, title: &str) -> Result<()> {
+        let cfg = self.snapshot_config().await;
+        validate_config(&cfg)?;
+        match rename_remote_conversation(&self.http, &cfg, conversation_id, title).await {
+            Ok(op) => {
+                self.merge_incoming_cookies(&op.set_cookies).await;
+                Ok(())
+            }
+            Err(NimjiError::SignedOutSession(_)) => {
+                let refreshed = self.refresh_session().await;
+                if refreshed.signed_in {
+                    let fresh_cfg = self.snapshot_config().await;
+                    let op =
+                        rename_remote_conversation(&self.http, &fresh_cfg, conversation_id, title)
+                            .await?;
+                    self.merge_incoming_cookies(&op.set_cookies).await;
+                    return Ok(());
+                }
+                Err(NimjiError::SignedOutSession(
+                    refreshed.reason.unwrap_or_else(|| {
+                        "Session is signed out; sync cookies to rename on Gemini.".to_string()
+                    }),
+                ))
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Pins or unpins a conversation (`c_...`) on `gemini.google.com` (`BatchPinConversations` / `YRqng`).
+    pub async fn pin_conversation(&self, conversation_id: &str, pinned: bool) -> Result<()> {
+        let cfg = self.snapshot_config().await;
+        validate_config(&cfg)?;
+        match pin_remote_conversation(&self.http, &cfg, conversation_id, pinned).await {
+            Ok(op) => {
+                self.merge_incoming_cookies(&op.set_cookies).await;
+                Ok(())
+            }
+            Err(NimjiError::SignedOutSession(_)) => {
+                let refreshed = self.refresh_session().await;
+                if refreshed.signed_in {
+                    let fresh_cfg = self.snapshot_config().await;
+                    let op =
+                        pin_remote_conversation(&self.http, &fresh_cfg, conversation_id, pinned)
+                            .await?;
+                    self.merge_incoming_cookies(&op.set_cookies).await;
+                    return Ok(());
+                }
+                Err(NimjiError::SignedOutSession(
+                    refreshed.reason.unwrap_or_else(|| {
+                        "Session is signed out; sync cookies to pin on Gemini.".to_string()
+                    }),
+                ))
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Updates Gemini Web's active last-turn pointer (`MarkLastConversationTurn` / `kOWVAe`)
+    /// when undoing, redoing, or rewinding to an earlier conversation branch.
+    pub async fn mark_last_turn(&self, state: &ConversationState) -> Result<()> {
+        let cfg = self.snapshot_config().await;
+        validate_config(&cfg)?;
+        let op = mark_remote_last_turn(&self.http, &cfg, state).await?;
+        self.merge_incoming_cookies(&op.set_cookies).await;
+        Ok(())
     }
 
     /// Generates a response using an explicit conversation state (concurrent across sessions).

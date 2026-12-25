@@ -1,4 +1,8 @@
 use nimji_core::config::{load_config, parse_env_file, strip_json_comments, validate_config};
+use nimji_core::conversations::{
+    build_delete_conversation_inner, build_mark_last_turn_inner, build_pin_conversation_inner,
+    build_rename_conversation_inner,
+};
 use nimji_core::error::redact_error_body;
 use nimji_core::images::infer_mime_type;
 use nimji_core::models::parse_user_status_models;
@@ -15,7 +19,9 @@ use nimji_core::protocol::payload::{
     build_stream_payload,
 };
 use nimji_core::protocol::stream::{IncrementalStreamParser, parse_stream_chunks};
-use nimji_core::{ConversationState, ImageAttachment, ModelMode, ModelSelection, SessionManager};
+use nimji_core::{
+    ConversationState, ImageAttachment, ModelMode, ModelSelection, SessionManager, SessionTurn,
+};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -710,6 +716,80 @@ async fn session_manager_isolates_and_persists_multiple_sessions() {
     mgr2.clear("session-a").await.unwrap();
     assert!(mgr2.get("session-a").await.is_empty());
     assert_eq!(mgr2.get("session-b").await, s2);
+
+    // Undo / Redo / Rewind turn checkpoint workflow
+    let t1_conv = ConversationState {
+        conversation_id: Some("c_hist".into()),
+        response_id: Some("r_1".into()),
+        choice_id: Some("rc_1".into()),
+    };
+    let t2_conv = ConversationState {
+        conversation_id: Some("c_hist".into()),
+        response_id: Some("r_2".into()),
+        choice_id: Some("rc_2".into()),
+    };
+    mgr2.record_turn(
+        "session-hist",
+        SessionTurn {
+            prompt: "First".into(),
+            response_text: Some("Answer 1".into()),
+            model_label: Some("Auto".into()),
+            parent_conversation: ConversationState::default(),
+            conversation: t1_conv.clone(),
+            timestamp_ms: 1000,
+        },
+    )
+    .await
+    .unwrap();
+    mgr2.record_turn(
+        "session-hist",
+        SessionTurn {
+            prompt: "Second".into(),
+            response_text: Some("Answer 2".into()),
+            model_label: Some("Helium".into()),
+            parent_conversation: t1_conv.clone(),
+            conversation: t2_conv.clone(),
+            timestamp_ms: 2000,
+        },
+    )
+    .await
+    .unwrap();
+
+    // Undo rolls back to turn 1 handles
+    let (undone, after_undo) = mgr2.undo("session-hist").await.unwrap().expect("undone");
+    assert_eq!(undone.prompt, "Second");
+    assert_eq!(after_undo.conversation, t1_conv);
+    assert_eq!(after_undo.turns.len(), 1);
+    assert_eq!(after_undo.redo_stack.len(), 1);
+
+    // Redo restores turn 2 handles
+    let (redone, after_redo) = mgr2.redo("session-hist").await.unwrap().expect("redone");
+    assert_eq!(redone.prompt, "Second");
+    assert_eq!(after_redo.conversation, t2_conv);
+    assert_eq!(after_redo.turns.len(), 2);
+
+    // Rewind to turn 1 prepares session to edit/regenerate turn 2
+    let rewound = mgr2.rewind_to_turn("session-hist", 1, None).await.unwrap();
+    assert_eq!(rewound.conversation, t1_conv);
+    assert_eq!(rewound.turns.len(), 1);
+
+    // Verify Gemini conversation mutation RPC payload encodings
+    assert_eq!(
+        build_delete_conversation_inner("c_abc123"),
+        r#"["c_abc123"]"#
+    );
+    assert_eq!(
+        build_rename_conversation_inner("c_abc123", "My Title"),
+        r#"[null,[["title"]],["c_abc123","My Title"]]"#
+    );
+    assert_eq!(
+        build_pin_conversation_inner("c_abc123", true),
+        r#"[["c_abc123"],true]"#
+    );
+    assert_eq!(
+        build_mark_last_turn_inner("c_abc123", "r_1", "rc_1"),
+        r#"["c_abc123","r_1","rc_1"]"#
+    );
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

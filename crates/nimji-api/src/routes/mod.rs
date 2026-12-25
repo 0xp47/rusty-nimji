@@ -11,7 +11,7 @@ use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::http::{HeaderValue, Method};
 use axum::middleware;
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, patch, post};
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::ServeDir;
 use tower_http::trace::TraceLayer;
@@ -35,7 +35,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/chat", post(chat::chat))
         .route("/chat/stream", post(chat::chat_stream))
         .route("/sessions/{id}", get(chat::get_session))
+        .route("/sessions/{id}", patch(chat::update_session))
         .route("/sessions/{id}", delete(chat::delete_session))
+        .route("/sessions/{id}/undo", post(chat::undo_session))
+        .route("/sessions/{id}/redo", post(chat::redo_session))
+        .route("/sessions/{id}/rewind", post(chat::rewind_session))
         .route("/images/upload", post(images::upload_multipart))
         .route("/images/upload/base64", post(images::upload_base64))
         .route("/images/generate", post(images::generate_image))
@@ -65,7 +69,13 @@ pub fn build_router(state: AppState) -> Router {
 
 fn build_cors_layer(origins: &[String]) -> CorsLayer {
     let base = CorsLayer::new()
-        .allow_methods([Method::GET, Method::POST, Method::DELETE, Method::OPTIONS])
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
         .allow_headers(Any);
 
     if origins.is_empty() || origins.iter().any(|o| o == "*") {

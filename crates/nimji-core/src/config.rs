@@ -459,6 +459,22 @@ pub fn load_config(
                 defaults::ROTATE_COOKIES_REFERER_PATH,
             ),
             user_status_rpc_id: pick(&env, "USER_STATUS_RPC", defaults::USER_STATUS_RPC),
+            delete_conversation_rpc_id: pick(
+                &env,
+                "DELETE_CONVERSATION_RPC",
+                defaults::DELETE_CONVERSATION_RPC,
+            ),
+            update_conversation_rpc_id: pick(
+                &env,
+                "UPDATE_CONVERSATION_RPC",
+                defaults::UPDATE_CONVERSATION_RPC,
+            ),
+            pin_conversation_rpc_id: pick(
+                &env,
+                "PIN_CONVERSATION_RPC",
+                defaults::PIN_CONVERSATION_RPC,
+            ),
+            mark_last_turn_rpc_id: pick(&env, "MARK_LAST_TURN_RPC", defaults::MARK_LAST_TURN_RPC),
             upload_push_id: pick(&env, "UPLOAD_PUSH_ID", defaults::UPLOAD_PUSH_ID),
             upload_tenant_id: pick(&env, "UPLOAD_TENANT_ID", defaults::UPLOAD_TENANT_ID),
             image_fallback_user_agent: pick(
