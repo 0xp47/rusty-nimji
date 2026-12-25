@@ -123,16 +123,10 @@ function renderServerInfo(connRes, apiUrl) {
   }
 }
 
-async function ensureOriginPermission(apiUrl) {
+function isValidApiUrl(apiUrl) {
   try {
     const parsed = new URL(apiUrl);
-    if (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost") {
-      return true;
-    }
-    const originPattern = `${parsed.origin}/*`;
-    const already = await chrome.permissions.contains({ origins: [originPattern] });
-    if (already) return true;
-    return await chrome.permissions.request({ origins: [originPattern] });
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
   } catch {
     return false;
   }
@@ -273,9 +267,8 @@ toggleKeyBtn.addEventListener("click", () => {
 
 saveSettingsBtn.addEventListener("click", async () => {
   const settings = readFormSettings();
-  const granted = await ensureOriginPermission(settings.apiUrl);
-  if (!granted) {
-    setSettingsStatus("Permission denied for custom API host URL.", "error");
+  if (!isValidApiUrl(settings.apiUrl)) {
+    setSettingsStatus("Enter a valid http:// or https:// API Base URL.", "error");
     return;
   }
   const saved = await chrome.runtime.sendMessage({
@@ -303,9 +296,8 @@ testConnectBtn.addEventListener("click", async () => {
   testConnectBtn.disabled = true;
   try {
     const settings = readFormSettings();
-    const granted = await ensureOriginPermission(settings.apiUrl);
-    if (!granted) {
-      setSettingsStatus("Permission denied for custom API host URL.", "error");
+    if (!isValidApiUrl(settings.apiUrl)) {
+      setSettingsStatus("Enter a valid http:// or https:// API Base URL.", "error");
       return;
     }
     setSettingsStatus("Connecting to Rusty Nimji API...", "info");
@@ -364,9 +356,8 @@ syncBtn.addEventListener("click", async () => {
   setStatus("Syncing credentials to Rusty Nimji API...", true);
   try {
     const settings = readFormSettings();
-    const granted = await ensureOriginPermission(settings.apiUrl);
-    if (!granted) {
-      setStatus("Permission denied for API host. Open Settings to check URL.", false);
+    if (!isValidApiUrl(settings.apiUrl)) {
+      setStatus("Invalid API Base URL. Open Settings to check your URL.", false);
       return;
     }
     const storeId = await getActiveGeminiStoreId();
