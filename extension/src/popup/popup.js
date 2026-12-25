@@ -1,6 +1,7 @@
 /* global chrome, document, navigator, window, Blob, URL, URLSearchParams */
 
 import {
+  API_PATHS,
   DEFAULT_API_URL,
   GEMINI_URLS,
   getExtensionVersion,
@@ -201,12 +202,45 @@ async function focusOrOpenGemini() {
   }
 }
 
+async function directConnectFallback(settings) {
+  const apiUrl = normalizeApiUrl(settings.apiUrl);
+  const headers = { "Content-Type": "application/json" };
+  if (settings.apiKey) headers.Authorization = `Bearer ${settings.apiKey}`;
+  try {
+    const res = await fetch(`${apiUrl}${API_PATHS.connect}`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        extension_id: chrome.runtime.id || undefined,
+        extension_version: getExtensionVersion(),
+        browser: "Chromium",
+        auto_sync: Boolean(settings.autoSync),
+        probe: true,
+      }),
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok || !body?.ok) {
+      return { ok: false, status: res.status, error: body?.error?.message || `HTTP ${res.status}` };
+    }
+    return { ok: true, data: body.data, settings };
+  } catch (err) {
+    return {
+      ok: false,
+      error: `${err instanceof Error ? err.message : String(err)} (reload extension in chrome://extensions if version is outdated)`,
+    };
+  }
+}
+
 async function checkApiConnection(useFormValues = false) {
   const settings = useFormValues ? readFormSettings() : null;
   const msg = settings
     ? { type: "connect-api", ...settings, probe: true }
     : { type: "connect-api", probe: true };
-  const res = await chrome.runtime.sendMessage(msg);
+  let res = await chrome.runtime.sendMessage(msg);
+  if (!res) {
+    // Fallback if background service worker hasn't been reloaded yet
+    res = await directConnectFallback(settings || readFormSettings());
+  }
   const url = normalizeApiUrl(settings?.apiUrl || res?.settings?.apiUrl || apiUrlInput.value);
   renderServerInfo(res, url);
   return res;
