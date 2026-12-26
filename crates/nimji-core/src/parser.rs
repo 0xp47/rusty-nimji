@@ -310,6 +310,18 @@ fn collect_grounding_sources(node: &Value, out: &mut BTreeMap<String, GroundingS
     }
 }
 
+/// Returns `true` when `url` is a Gemini/Imagen generated image hosted on `lh3.googleusercontent.com`
+/// (excluding external web news/thumbnail URLs returned by Google Search grounding).
+pub fn is_generated_google_image_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.contains("lh3.googleusercontent.com/rd-gg-dl/")
+        || lower.contains("lh3.googleusercontent.com/rd-gg/")
+        || lower.contains("lh3.googleusercontent.com/gg-dl/")
+        || lower.contains("lh3.googleusercontent.com/gg-d/")
+        || lower.contains("lh3.googleusercontent.com/gg/")
+        || lower.contains("lh3.googleusercontent.com/aida-public/")
+}
+
 /// Prefers durable `lh3` `rd-gg` / `rd-gg-dl` URLs before `gg-dl` / `gg` and external URLs.
 pub fn sort_stable_google_image_urls(urls: &[String]) -> Vec<String> {
     let rank = |u: &str| -> u8 {
@@ -469,10 +481,18 @@ struct StructuredChoice {
 
 fn extract_structured_choice(payload: &Value) -> Option<StructuredChoice> {
     static IMG_PLACEHOLDER_RE: OnceLock<Regex> = OnceLock::new();
+    static ELICIT_COMPLETE_RE: OnceLock<Regex> = OnceLock::new();
+    static ELICIT_TAIL_RE: OnceLock<Regex> = OnceLock::new();
     let img_re = IMG_PLACEHOLDER_RE.get_or_init(|| {
         Regex::new(r"(?i)https?://googleusercontent\.com/image_generation_content/\S+")
             .expect("img_re")
     });
+    let elicit_re = ELICIT_COMPLETE_RE.get_or_init(|| {
+        Regex::new(r"(?is)<ElicitationsGroup\b[^>]*>[\s\S]*?</ElicitationsGroup>")
+            .expect("elicit_re")
+    });
+    let elicit_tail_re = ELICIT_TAIL_RE
+        .get_or_init(|| Regex::new(r"(?is)<ElicitationsGroup\b[\s\S]*$").expect("elicit_tail_re"));
 
     let choices = payload.as_array()?.get(4)?.as_array()?;
     let first = choices.first()?.as_array()?;
@@ -491,7 +511,12 @@ fn extract_structured_choice(payload: &Value) -> Option<StructuredChoice> {
             .collect::<Vec<_>>()
             .join("\n");
         let raw_trimmed = raw_joined.trim();
-        let cleaned = img_re.replace_all(raw_trimmed, "").trim().to_string();
+        let without_img = img_re.replace_all(raw_trimmed, "");
+        let without_elicit = elicit_re.replace_all(&without_img, "");
+        let cleaned = elicit_tail_re
+            .replace_all(&without_elicit, "")
+            .trim()
+            .to_string();
 
         if !raw_trimmed.is_empty()
             && cleaned.is_empty()

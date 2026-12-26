@@ -516,6 +516,11 @@ pub fn load_config(
             choice_id: non_empty("CHOICE_ID"),
         },
         runtime: RuntimeOptions {
+            stream_header_timeout_ms: pick_u64(
+                &env,
+                "STREAM_HEADER_TIMEOUT_MS",
+                defaults::STREAM_HEADER_TIMEOUT_MS,
+            ),
             stream_idle_timeout_ms: pick_u64(
                 &env,
                 "STREAM_IDLE_TIMEOUT_MS",

@@ -7,8 +7,8 @@ use nimji_core::error::redact_error_body;
 use nimji_core::images::infer_mime_type;
 use nimji_core::models::parse_user_status_models;
 use nimji_core::parser::{
-    extract_response, extract_stream_frame_deltas, is_signed_out_image_gen_refusal,
-    sort_stable_google_image_urls,
+    extract_response, extract_stream_frame_deltas, is_generated_google_image_url,
+    is_signed_out_image_gen_refusal, sort_stable_google_image_urls,
 };
 use nimji_core::protocol::headers::{
     build_ext_525001261_header_value, build_stream_headers_for_mode,
@@ -221,6 +221,35 @@ fn incremental_stream_parser_handles_split_utf8_and_fast_frame_deltas() {
     let (thought, text) = extract_stream_frame_deltas(&frames[1]);
     assert_eq!(thought.as_deref(), Some("Checking speed…"));
     assert_eq!(text.as_deref(), Some("Hello — fast 🚀"));
+
+    // ElicitationsGroup XML blocks (both complete and partial streaming tails) are stripped cleanly
+    let mut payload_elicit = vec![Value::Null; 10];
+    let mut elicit_choice = vec![Value::Null; 5];
+    elicit_choice[0] = json!("rc_elicit1");
+    elicit_choice[1] = json!([
+        "Elon Musk leads Tesla and SpaceX.\n<ElicitationsGroup><Elicitation prompt=\"Tell me more\"/></ElicitationsGroup>"
+    ]);
+    payload_elicit[4] = json!([Value::Array(elicit_choice)]);
+    let (_, cleaned_elicit) =
+        extract_stream_frame_deltas(&wrb_frame(&Value::Array(payload_elicit)));
+    assert_eq!(
+        cleaned_elicit.as_deref(),
+        Some("Elon Musk leads Tesla and SpaceX.")
+    );
+
+    // Generated Google image detection excludes external web news thumbnails
+    assert!(is_generated_google_image_url(
+        "https://lh3.googleusercontent.com/gg-dl/IMGTOKEN123"
+    ));
+    assert!(is_generated_google_image_url(
+        "https://lh3.googleusercontent.com/rd-gg-dl/IMGTOKEN456=s0"
+    ));
+    assert!(!is_generated_google_image_url(
+        "https://fortune.com/img-assets/elon.jpg"
+    ));
+    assert!(!is_generated_google_image_url(
+        "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcXYZ"
+    ));
 }
 
 #[test]

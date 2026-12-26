@@ -2957,14 +2957,25 @@
                 } else if (ev === "thought") {
                   botMsg.thought += payload.delta || "";
                   scheduleBotPatch();
+                } else if (ev === "thought_replace") {
+                  if (typeof payload.text === "string") {
+                    botMsg.thought = payload.text;
+                    scheduleBotPatch();
+                  }
                 } else if (ev === "token") {
                   if (firstTokenMs === null) firstTokenMs = performance.now() - started;
                   botMsg.text += payload.delta || "";
                   scheduleBotPatch();
+                } else if (ev === "replace") {
+                  if (firstTokenMs === null) firstTokenMs = performance.now() - started;
+                  if (typeof payload.text === "string") {
+                    botMsg.text = payload.text;
+                    scheduleBotPatch();
+                  }
                 } else if (ev === "done") {
                   if (payload.model_label) usedModelLabel = payload.model_label;
-                  if (!botMsg.text && payload.text) botMsg.text = payload.text;
-                  if (!botMsg.thought && payload.thought) botMsg.thought = payload.thought;
+                  if (payload.text) botMsg.text = payload.text;
+                  if (payload.thought) botMsg.thought = payload.thought;
                   botMsg.sources = payload.sources || [];
                   if (Array.isArray(payload.images) && payload.images.length > 0) {
                     botMsg.images = payload.images;

@@ -44,17 +44,18 @@ pub const IMAGE_FALLBACK_USER_AGENT: &str =
     "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)";
 
 // ── Runtime Timeouts, Pool & Download Limits ─────────────────────────────────
+pub const STREAM_HEADER_TIMEOUT_MS: u64 = 12_000;
 pub const STREAM_IDLE_TIMEOUT_MS: u64 = 60_000;
 pub const STREAM_MAX_DURATION_MS: u64 = 180_000;
 pub const IMAGE_STREAM_IDLE_TIMEOUT_MS: u64 = 120_000;
 pub const IMAGE_STREAM_MAX_DURATION_MS: u64 = 600_000;
 
-pub const CONNECT_TIMEOUT_MS: u64 = 20_000;
-pub const IMAGE_CONNECT_TIMEOUT_MS: u64 = 15_000;
-pub const POOL_IDLE_TIMEOUT_MS: u64 = 90_000;
-pub const IMAGE_POOL_IDLE_TIMEOUT_MS: u64 = 60_000;
-pub const POOL_MAX_IDLE_PER_HOST: usize = 8;
-pub const TCP_KEEPALIVE_MS: u64 = 30_000;
+pub const CONNECT_TIMEOUT_MS: u64 = 10_000;
+pub const IMAGE_CONNECT_TIMEOUT_MS: u64 = 12_000;
+pub const POOL_IDLE_TIMEOUT_MS: u64 = 20_000;
+pub const IMAGE_POOL_IDLE_TIMEOUT_MS: u64 = 20_000;
+pub const POOL_MAX_IDLE_PER_HOST: usize = 4;
+pub const TCP_KEEPALIVE_MS: u64 = 15_000;
 
 pub const AUTH_PROBE_TIMEOUT_MS: u64 = 20_000;
 pub const ROTATE_COOKIES_TIMEOUT_MS: u64 = 15_000;

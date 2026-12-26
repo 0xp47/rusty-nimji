@@ -296,6 +296,7 @@ pub async fn chat(
     opts.model_selection = resolved_model.selection;
     opts.include_images = req.include_images;
     opts.save_images = req.include_images;
+    opts.save_generated_images_only = true;
     if req.include_images {
         opts.image_output_dir = Some(state.server_config.image_dir.join("generated"));
     }
@@ -389,13 +390,16 @@ pub async fn chat_stream(
     let sse_tx_deltas = sse_tx.clone();
     tokio::spawn(async move {
         while let Some(delta) = delta_rx.recv().await {
-            let (ev_name, text) = match delta {
-                StreamDelta::Thought(t) => ("thought", t),
-                StreamDelta::Token(t) => ("token", t),
+            let (ev_name, payload) = match delta {
+                StreamDelta::Thought(t) => ("thought", serde_json::json!({ "delta": t })),
+                StreamDelta::ThoughtReplace(full) => {
+                    ("thought_replace", serde_json::json!({ "text": full }))
+                }
+                StreamDelta::Token(t) => ("token", serde_json::json!({ "delta": t })),
+                StreamDelta::TokenReplace(full) => ("replace", serde_json::json!({ "text": full })),
             };
-            let payload = serde_json::json!({ "delta": text }).to_string();
             if sse_tx_deltas
-                .send(Event::default().event(ev_name).data(payload))
+                .send(Event::default().event(ev_name).data(payload.to_string()))
                 .is_err()
             {
                 break;
@@ -412,6 +416,7 @@ pub async fn chat_stream(
         opts.model_selection = resolved_model.selection;
         opts.include_images = include_images;
         opts.save_images = include_images;
+        opts.save_generated_images_only = true;
         if include_images {
             opts.image_output_dir = Some(state_clone.server_config.image_dir.join("generated"));
         }

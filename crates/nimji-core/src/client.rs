@@ -8,8 +8,8 @@ use crate::error::{NimjiError, Result, redact_error_body};
 use crate::images::{download_images, upgrade_gg_dl_urls, upload_image_bytes, upload_image_file};
 use crate::models::fetch_available_models;
 use crate::parser::{
-    extract_response, extract_stream_frame_deltas, is_signed_out_image_gen_refusal,
-    sort_stable_google_image_urls,
+    extract_response, extract_stream_frame_deltas, is_generated_google_image_url,
+    is_signed_out_image_gen_refusal, sort_stable_google_image_urls,
 };
 use crate::protocol::headers::{
     build_stream_headers_for_selection, extract_set_cookies, merge_cookie_header,
@@ -30,10 +30,16 @@ use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 /// Incremental live streaming chunk emitted while Gemini is reasoning or answering.
+///
+/// `Token` / `Thought` carry pure suffix deltas; `TokenReplace` / `ThoughtReplace` carry
+/// a revised full snapshot whenever Gemini edits earlier characters mid-stream (for example
+/// inserting inline citations or markdown formatting) so clients never freeze or cut off.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StreamDelta {
     Thought(String),
+    ThoughtReplace(String),
     Token(String),
+    TokenReplace(String),
 }
 
 /// Resolved model target validated against the active account's unlocked Gemini models.
@@ -58,8 +64,11 @@ pub struct NimjiClient {
     base_config: Arc<NimjiConfig>,
     active: Arc<RwLock<ActiveSession>>,
     models_cache: Arc<RwLock<Option<(Instant, ModelCatalog)>>>,
-    /// Persistent pooled client for `StreamGenerate`, `batchexecute`, `RotateCookies`, uploads.
+    /// Short-TTL pooled client for lightweight RPCs (`batchexecute`, `/app`, `RotateCookies`, uploads).
     http: reqwest::Client,
+    /// Non-pooled client (`pool_max_idle_per_host(0)`) dedicated to `StreamGenerate` so long-lived
+    /// streaming POSTs never reuse stale or NAT-dropped HTTP/1.1 sockets.
+    stream_http: reqwest::Client,
     /// Separate client with redirects disabled so image downloads enforce per-host cookie scoping.
     no_redirect_http: reqwest::Client,
 }
@@ -86,6 +95,13 @@ impl NimjiClient {
             .connect_timeout(Duration::from_millis(config.runtime.connect_timeout_ms))
             .build()?;
 
+        let stream_http = reqwest::Client::builder()
+            .tcp_nodelay(true)
+            .pool_max_idle_per_host(0)
+            .tcp_keepalive(Duration::from_millis(config.runtime.tcp_keepalive_ms))
+            .connect_timeout(Duration::from_millis(config.runtime.connect_timeout_ms))
+            .build()?;
+
         let no_redirect_http = reqwest::Client::builder()
             .tcp_nodelay(true)
             .redirect(reqwest::redirect::Policy::none())
@@ -107,6 +123,7 @@ impl NimjiClient {
             active: Arc::new(RwLock::new(active)),
             models_cache: Arc::new(RwLock::new(None)),
             http,
+            stream_http,
             no_redirect_http,
         })
     }
@@ -193,7 +210,16 @@ impl NimjiClient {
             }
         }
         drop(guard);
-        *self.models_cache.write().await = None;
+        // Only invalidate models_cache when auth state changed (signed-out <-> signed-in) so
+        // periodic cookie rotation / extension auto-syncs don't cause an extra 800ms model probe.
+        {
+            let mut cache = self.models_cache.write().await;
+            if let Some((_, ref cached)) = *cache
+                && cached.signed_in != status.signed_in
+            {
+                *cache = None;
+            }
+        }
         status
     }
 
@@ -208,6 +234,7 @@ impl NimjiClient {
         check_cfg.auth = auth.clone();
         validate_config(&check_cfg)?;
 
+        let was_empty = !self.has_credentials().await;
         {
             let mut guard = self.active.write().await;
             guard.auth = auth;
@@ -218,7 +245,9 @@ impl NimjiClient {
                 guard.bl_param = bl;
             }
         }
-        *self.models_cache.write().await = None;
+        if was_empty {
+            *self.models_cache.write().await = None;
+        }
 
         Ok(self.refresh_session().await)
     }
@@ -543,6 +572,7 @@ impl NimjiClient {
         req_cfg.context.request_uuid = Uuid::new_v4().to_string().to_uppercase();
 
         let use_image_timeouts = options.include_images || options.save_images;
+        let header_timeout = Duration::from_millis(req_cfg.runtime.stream_header_timeout_ms);
         let idle_timeout = Duration::from_millis(if use_image_timeouts {
             req_cfg.runtime.image_stream_idle_timeout_ms
         } else {
@@ -554,55 +584,11 @@ impl NimjiClient {
             req_cfg.runtime.stream_max_duration_ms
         });
 
-        let url = build_stream_generate_url(&req_cfg);
-        let headers = build_stream_headers_for_selection(
-            &req_cfg,
-            options.model_selection.as_ref(),
-            options.model,
-        );
-        let body = build_stream_payload(
-            &req_cfg,
-            &options.prompt,
-            Some(&conversation),
-            options.image_attachment.as_ref(),
-        );
-
         let started = Instant::now();
-        let res = match tokio::time::timeout(
-            idle_timeout,
-            self.http.post(&url).headers(headers).body(body).send(),
-        )
-        .await
-        {
-            Ok(Ok(response)) => response,
-            Ok(Err(err)) => return Err(NimjiError::Transport(err)),
-            Err(_) => {
-                return Err(NimjiError::HttpStatus {
-                    status: 504,
-                    body: format!(
-                        "Upstream Gemini timed out before sending response headers ({:?})",
-                        idle_timeout
-                    ),
-                });
-            }
-        };
-
-        let status_code = res.status().as_u16();
-        let content_type = res
-            .headers()
-            .get(CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("unknown")
-            .to_string();
-        let set_cookies = extract_set_cookies(res.headers());
-        self.merge_incoming_cookies(&set_cookies).await;
-
+        let mut status_code = 0u16;
+        let mut content_type = String::new();
         let mut raw_bytes: Vec<u8> = Vec::new();
-        let mut inc_parser = IncrementalStreamParser::new();
         let mut streamed_chunks: Vec<serde_json::Value> = Vec::new();
-        let mut emitted_text = String::new();
-        let mut emitted_thought = String::new();
-        let mut stream = res.bytes_stream();
 
         let emit_from_chunks = |chunks: &[serde_json::Value],
                                 tx: &mpsc::UnboundedSender<StreamDelta>,
@@ -611,73 +597,202 @@ impl NimjiClient {
             for frame in chunks {
                 let (partial_thought, partial_text) = extract_stream_frame_deltas(frame);
                 if let Some(partial_thought) = partial_thought
-                    && partial_thought.len() > emitted_thought.len()
-                    && partial_thought.starts_with(emitted_thought.as_str())
+                    && partial_thought != *emitted_thought
                 {
-                    let delta = partial_thought[emitted_thought.len()..].to_string();
-                    *emitted_thought = partial_thought;
-                    let _ = tx.send(StreamDelta::Thought(delta));
+                    if partial_thought.len() > emitted_thought.len()
+                        && partial_thought.starts_with(emitted_thought.as_str())
+                    {
+                        let delta = partial_thought[emitted_thought.len()..].to_string();
+                        *emitted_thought = partial_thought;
+                        let _ = tx.send(StreamDelta::Thought(delta));
+                    } else if emitted_thought.is_empty()
+                        || partial_thought.len() + 64 >= emitted_thought.len()
+                    {
+                        *emitted_thought = partial_thought.clone();
+                        let _ = tx.send(StreamDelta::ThoughtReplace(partial_thought));
+                    }
                 }
                 if let Some(partial_text) = partial_text
-                    && partial_text.len() > emitted_text.len()
-                    && partial_text.starts_with(emitted_text.as_str())
+                    && partial_text != *emitted_text
                 {
-                    let delta = partial_text[emitted_text.len()..].to_string();
-                    *emitted_text = partial_text;
-                    let _ = tx.send(StreamDelta::Token(delta));
+                    if partial_text.len() > emitted_text.len()
+                        && partial_text.starts_with(emitted_text.as_str())
+                    {
+                        let delta = partial_text[emitted_text.len()..].to_string();
+                        *emitted_text = partial_text;
+                        let _ = tx.send(StreamDelta::Token(delta));
+                    } else if emitted_text.is_empty()
+                        || partial_text.len() + 64 >= emitted_text.len()
+                    {
+                        // Gemini revised earlier characters (e.g. inserted inline `[cite: 1]` or
+                        // markdown formatting) — sync the full revised snapshot so live streaming
+                        // continues smoothly instead of freezing on a broken `starts_with` check.
+                        *emitted_text = partial_text.clone();
+                        let _ = tx.send(StreamDelta::TokenReplace(partial_text));
+                    }
                 }
             }
         };
 
-        loop {
-            let elapsed = started.elapsed();
-            if elapsed >= max_duration {
-                debug!(
-                    "Stream reached max duration ({:?}), finalizing",
-                    max_duration
+        // Attempt up to 2 fresh TCP connections if headers or the first byte stall before any
+        // tokens are emitted (eliminates 35s–104s Linux NAT / GFE blackhole hangs).
+        let mut last_connect_err: Option<NimjiError> = None;
+        for attempt in 0..2 {
+            if attempt > 0 {
+                req_cfg.context.req_id = random_req_id();
+                req_cfg.context.request_uuid = Uuid::new_v4().to_string().to_uppercase();
+                warn!(
+                    attempt,
+                    "Retrying StreamGenerate on a fresh connection after initial stall"
                 );
-                break;
             }
-            let remaining = max_duration - elapsed;
-            let wait = idle_timeout.min(remaining);
 
-            match tokio::time::timeout(wait, stream.next()).await {
-                Ok(Some(Ok(chunk))) => {
-                    raw_bytes.extend_from_slice(&chunk);
-                    let new_chunks = inc_parser.push(&chunk);
-                    if !new_chunks.is_empty() {
-                        if let Some(ref tx) = delta_tx {
-                            emit_from_chunks(
-                                &new_chunks,
-                                tx,
-                                &mut emitted_thought,
-                                &mut emitted_text,
-                            );
-                        }
-                        streamed_chunks.extend(new_chunks);
-                    }
-                }
-                Ok(Some(Err(err))) => {
-                    return Err(NimjiError::Transport(err));
-                }
-                Ok(None) => {
-                    let tail = inc_parser.finish();
-                    if !tail.is_empty() {
-                        if let Some(ref tx) = delta_tx {
-                            emit_from_chunks(&tail, tx, &mut emitted_thought, &mut emitted_text);
-                        }
-                        streamed_chunks.extend(tail);
-                    }
-                    break;
+            let url = build_stream_generate_url(&req_cfg);
+            let headers = build_stream_headers_for_selection(
+                &req_cfg,
+                options.model_selection.as_ref(),
+                options.model,
+            );
+            let body = build_stream_payload(
+                &req_cfg,
+                &options.prompt,
+                Some(&conversation),
+                options.image_attachment.as_ref(),
+            );
+
+            let res = match tokio::time::timeout(
+                header_timeout,
+                self.stream_http
+                    .post(&url)
+                    .headers(headers)
+                    .body(body)
+                    .send(),
+            )
+            .await
+            {
+                Ok(Ok(response)) => response,
+                Ok(Err(err)) => {
+                    last_connect_err = Some(NimjiError::Transport(err));
+                    continue;
                 }
                 Err(_) => {
+                    last_connect_err = Some(NimjiError::HttpStatus {
+                        status: 504,
+                        body: format!(
+                            "Upstream Gemini timed out before sending response headers ({:?})",
+                            header_timeout
+                        ),
+                    });
+                    continue;
+                }
+            };
+
+            status_code = res.status().as_u16();
+            content_type = res
+                .headers()
+                .get(CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("unknown")
+                .to_string();
+            let set_cookies = extract_set_cookies(res.headers());
+            self.merge_incoming_cookies(&set_cookies).await;
+
+            raw_bytes.clear();
+            streamed_chunks.clear();
+            let mut inc_parser = IncrementalStreamParser::new();
+            let mut emitted_text = String::new();
+            let mut emitted_thought = String::new();
+            let mut stream = res.bytes_stream();
+            let mut stalled_before_first_byte = false;
+
+            loop {
+                let elapsed = started.elapsed();
+                if elapsed >= max_duration {
                     debug!(
-                        "Stream idle timeout ({:?}), finalizing partial response",
-                        idle_timeout
+                        "Stream reached max duration ({:?}), finalizing",
+                        max_duration
                     );
                     break;
                 }
+                let remaining = max_duration - elapsed;
+                // Before ANY bytes arrive, enforce the tighter `header_timeout` so a wedged
+                // stream fails fast and retries on a fresh connection instead of hanging 100s+.
+                let step_limit = if raw_bytes.is_empty() {
+                    header_timeout
+                } else {
+                    idle_timeout
+                };
+                let wait = step_limit.min(remaining);
+
+                match tokio::time::timeout(wait, stream.next()).await {
+                    Ok(Some(Ok(chunk))) => {
+                        raw_bytes.extend_from_slice(&chunk);
+                        let new_chunks = inc_parser.push(&chunk);
+                        if !new_chunks.is_empty() {
+                            if let Some(ref tx) = delta_tx {
+                                emit_from_chunks(
+                                    &new_chunks,
+                                    tx,
+                                    &mut emitted_thought,
+                                    &mut emitted_text,
+                                );
+                            }
+                            streamed_chunks.extend(new_chunks);
+                        }
+                    }
+                    Ok(Some(Err(err))) => {
+                        if raw_bytes.is_empty() && attempt == 0 {
+                            last_connect_err = Some(NimjiError::Transport(err));
+                            stalled_before_first_byte = true;
+                            break;
+                        }
+                        return Err(NimjiError::Transport(err));
+                    }
+                    Ok(None) => {
+                        let tail = inc_parser.finish();
+                        if !tail.is_empty() {
+                            if let Some(ref tx) = delta_tx {
+                                emit_from_chunks(
+                                    &tail,
+                                    tx,
+                                    &mut emitted_thought,
+                                    &mut emitted_text,
+                                );
+                            }
+                            streamed_chunks.extend(tail);
+                        }
+                        break;
+                    }
+                    Err(_) => {
+                        if raw_bytes.is_empty() && attempt == 0 {
+                            last_connect_err = Some(NimjiError::HttpStatus {
+                                status: 504,
+                                body: format!(
+                                    "Upstream Gemini stalled before sending first byte ({:?})",
+                                    header_timeout
+                                ),
+                            });
+                            stalled_before_first_byte = true;
+                            break;
+                        }
+                        debug!(
+                            "Stream idle timeout ({:?}), finalizing partial response",
+                            idle_timeout
+                        );
+                        break;
+                    }
+                }
             }
+
+            if stalled_before_first_byte {
+                continue;
+            }
+            last_connect_err = None;
+            break;
+        }
+
+        if let Some(err) = last_connect_err {
+            return Err(err);
         }
 
         let raw = String::from_utf8_lossy(&raw_bytes).into_owned();
@@ -716,15 +831,25 @@ impl NimjiClient {
         }
 
         let fresh_cfg = self.snapshot_config().await;
-        let resolved_urls = if (options.include_images || options.save_images)
-            && !extracted.image_urls.is_empty()
-        {
-            let upgraded_urls =
-                upgrade_gg_dl_urls(&self.no_redirect_http, &fresh_cfg, &extracted.image_urls).await;
-            sort_stable_google_image_urls(&upgraded_urls)
+        let candidate_urls: Vec<String> = if options.save_generated_images_only {
+            extracted
+                .image_urls
+                .iter()
+                .filter(|u| is_generated_google_image_url(u))
+                .cloned()
+                .collect()
         } else {
-            Vec::new()
+            extracted.image_urls.clone()
         };
+
+        let resolved_urls =
+            if (options.include_images || options.save_images) && !candidate_urls.is_empty() {
+                let upgraded_urls =
+                    upgrade_gg_dl_urls(&self.no_redirect_http, &fresh_cfg, &candidate_urls).await;
+                sort_stable_google_image_urls(&upgraded_urls)
+            } else {
+                Vec::new()
+            };
 
         let next_conversation = if extracted.conversation.conversation_id.is_some() {
             extracted.conversation

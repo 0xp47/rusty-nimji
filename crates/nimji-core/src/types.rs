@@ -114,6 +114,7 @@ pub struct RequestContext {
 /// Stream, HTTP pool, keepalive, upload, and image download runtime limits.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuntimeOptions {
+    pub stream_header_timeout_ms: u64,
     pub stream_idle_timeout_ms: u64,
     pub stream_max_duration_ms: u64,
     pub image_stream_idle_timeout_ms: u64,
@@ -281,6 +282,9 @@ pub struct GenerateOptions {
     pub model_selection: Option<ModelSelection>,
     pub include_images: bool,
     pub save_images: bool,
+    /// When true alongside `save_images`, only downloads Gemini-generated (`lh3/.../gg-dl` etc.)
+    /// images and skips third-party web grounding thumbnails so chat turns stay fast.
+    pub save_generated_images_only: bool,
     pub image_output_dir: Option<PathBuf>,
     pub image_attachment: Option<ImageAttachment>,
 }
@@ -293,6 +297,7 @@ impl GenerateOptions {
             model_selection: None,
             include_images: true,
             save_images: false,
+            save_generated_images_only: false,
             image_output_dir: None,
             image_attachment: None,
         }

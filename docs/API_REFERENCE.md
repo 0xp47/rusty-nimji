@@ -314,6 +314,9 @@ data: {"delta":"Hello"}
 event: token
 data: {"delta":" world!"}
 
+event: replace
+data: {"text":"Hello world![cite: 1]"}
+
 event: done
 data: {"session_id":"user-42","text":"Hello world!","image_urls":[],"sources":[],"conversation":{...},"meta":{...}}
 ```
