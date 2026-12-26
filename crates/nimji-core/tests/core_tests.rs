@@ -7,8 +7,8 @@ use nimji_core::error::redact_error_body;
 use nimji_core::images::infer_mime_type;
 use nimji_core::models::parse_user_status_models;
 use nimji_core::parser::{
-    extract_response, extract_stream_frame_deltas, is_generated_google_image_url,
-    is_signed_out_image_gen_refusal, sort_stable_google_image_urls,
+    extract_response, extract_stream_frame_deltas, extract_stream_rpc_error,
+    is_generated_google_image_url, is_signed_out_image_gen_refusal, sort_stable_google_image_urls,
 };
 use nimji_core::protocol::headers::{
     build_ext_525001261_header_value, build_stream_headers_for_mode,
@@ -297,7 +297,7 @@ fn user_status_parser_filters_locked_and_non_chat_models_and_encodes_routing_hea
             null,
             null,
             true,
-            "New",
+            "Helium4p0",
             1
         ],
         [
@@ -361,7 +361,7 @@ fn user_status_parser_filters_locked_and_non_chat_models_and_encodes_routing_hea
                     null,
                     "Helium4p0",
                     true,
-                    "New",
+                    "Helium4p0",
                     "Everyday help",
                     [],
                     null,
@@ -708,6 +708,24 @@ fn parser_extracts_canonical_short_reply_over_limit_banners_and_handles_images()
     assert!(!is_signed_out_image_gen_refusal(Some(
         "Here is your generated image of a fox."
     )));
+
+    // Verify StreamGenerate RPC error frame detection (e.g. 1037 / 1052 / er)
+    assert_eq!(
+        extract_stream_rpc_error(&[json!([["wrb.fr", null, null, null, null, [1037]]])]),
+        Some(1037)
+    );
+    assert_eq!(
+        extract_stream_rpc_error(&[json!([["wrb.fr", null, null, null, null, [1052]]])]),
+        Some(1052)
+    );
+    assert_eq!(
+        extract_stream_rpc_error(&[json!([["er", null, null, null, null, 400]])]),
+        Some(400)
+    );
+    assert_eq!(
+        extract_stream_rpc_error(&[json!([["wrb.fr", null, "[null,[\"c_1\",\"r_1\"]]"]])]),
+        None
+    );
 }
 
 #[test]

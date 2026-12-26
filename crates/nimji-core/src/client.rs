@@ -8,8 +8,8 @@ use crate::error::{NimjiError, Result, redact_error_body};
 use crate::images::{download_images, upgrade_gg_dl_urls, upload_image_bytes, upload_image_file};
 use crate::models::fetch_available_models;
 use crate::parser::{
-    extract_response, extract_stream_frame_deltas, is_generated_google_image_url,
-    is_signed_out_image_gen_refusal, sort_stable_google_image_urls,
+    extract_response, extract_stream_frame_deltas, extract_stream_rpc_error,
+    is_generated_google_image_url, is_signed_out_image_gen_refusal, sort_stable_google_image_urls,
 };
 use crate::protocol::headers::{
     build_stream_headers_for_selection, extract_set_cookies, merge_cookie_header,
@@ -56,21 +56,19 @@ struct ActiveSession {
     bl_param: String,
 }
 
-/// Async, thread-safe Gemini web `StreamGenerate` client with HTTP/2 streaming + PING keepalive,
-/// fresh-connection stall retry, automatic `Set-Cookie` / `RotateCookies` refreshing, live model
+/// Async, thread-safe Gemini web `StreamGenerate` client with fresh-connection HTTP/1.1 streaming,
+/// pre-content stall retries, automatic `Set-Cookie` / `RotateCookies` refreshing, live model
 /// catalog discovery, multimodal upload, and host-scoped `=s0` image downloads.
 #[derive(Clone)]
 pub struct NimjiClient {
     base_config: Arc<NimjiConfig>,
     active: Arc<RwLock<ActiveSession>>,
     models_cache: Arc<RwLock<Option<(Instant, ModelCatalog)>>>,
-    /// HTTP/1.1 pooled client for `/app` (>16 KB CSP headers), `/batchexecute`, `RotateCookies`, and uploads.
+    /// Short-TTL pooled HTTP/1.1 client for `/app`, `/batchexecute`, `RotateCookies`, and uploads.
     http: reqwest::Client,
-    /// HTTP/2 ALPN client with active H2 PING keepalive for low-latency multiplexed `StreamGenerate`.
+    /// Non-pooled HTTP/1.1 client (`pool_max_idle_per_host(0)`) dedicated to `StreamGenerate`
+    /// so streaming POSTs avoid both stale pooled sockets and Rust `h2` fingerprint tarpitting.
     stream_http: reqwest::Client,
-    /// Non-pooled HTTP/2 ALPN client (`pool_max_idle_per_host(0)`) used exclusively on retry attempts
-    /// so a stalled or wedged socket is never reused.
-    stream_http_fresh: reqwest::Client,
     /// Separate HTTP/1.1 client with redirects disabled so image downloads enforce per-host cookie scoping.
     no_redirect_http: reqwest::Client,
 }
@@ -99,24 +97,9 @@ impl NimjiClient {
             .build()?;
 
         let stream_http = reqwest::Client::builder()
-            .tcp_nodelay(true)
-            .pool_idle_timeout(Duration::from_millis(config.runtime.pool_idle_timeout_ms))
-            .pool_max_idle_per_host(config.runtime.pool_max_idle_per_host)
-            .http2_adaptive_window(true)
-            .http2_keep_alive_interval(Duration::from_secs(10))
-            .http2_keep_alive_timeout(Duration::from_secs(5))
-            .http2_keep_alive_while_idle(false)
-            .tcp_keepalive(Duration::from_millis(config.runtime.tcp_keepalive_ms))
-            .connect_timeout(Duration::from_millis(config.runtime.connect_timeout_ms))
-            .build()?;
-
-        let stream_http_fresh = reqwest::Client::builder()
+            .http1_only()
             .tcp_nodelay(true)
             .pool_max_idle_per_host(0)
-            .http2_adaptive_window(true)
-            .http2_keep_alive_interval(Duration::from_secs(10))
-            .http2_keep_alive_timeout(Duration::from_secs(5))
-            .http2_keep_alive_while_idle(false)
             .tcp_keepalive(Duration::from_millis(config.runtime.tcp_keepalive_ms))
             .connect_timeout(Duration::from_millis(config.runtime.connect_timeout_ms))
             .build()?;
@@ -144,7 +127,6 @@ impl NimjiClient {
             models_cache: Arc::new(RwLock::new(None)),
             http,
             stream_http,
-            stream_http_fresh,
             no_redirect_http,
         })
     }
@@ -710,27 +692,21 @@ impl NimjiClient {
             saw_content
         };
 
-        // Attempt up to 3 connections (1 pooled HTTP/2 + 2 fresh-socket HTTP/2 retries) if headers
+        // Attempt up to 3 fresh HTTP/1.1 connections (2 for dedicated image generation) if headers
         // or the first meaningful content frame (thought/token/image) stalls before any output is
         // emitted. Checking `received_meaningful_frame` instead of `raw_bytes.is_empty()` ensures
-        // an immediate `)]}'\n\n` prefix never masks a silent upstream hang.
-        const MAX_ATTEMPTS: usize = 3;
+        // an immediate 186-byte `["c_...", "r_..."]` header frame never masks a silent upstream hang.
+        let max_attempts: usize = if is_dedicated_image_op { 2 } else { 3 };
         let mut last_connect_err: Option<NimjiError> = None;
-        for attempt in 0..MAX_ATTEMPTS {
+        for attempt in 0..max_attempts {
             if attempt > 0 {
                 req_cfg.context.req_id = random_req_id();
                 req_cfg.context.request_uuid = Uuid::new_v4().to_string().to_uppercase();
                 warn!(
                     attempt,
-                    "Retrying StreamGenerate on a fresh HTTP/2 connection after pre-content stall"
+                    "Retrying StreamGenerate on a fresh HTTP/1.1 connection after pre-content stall"
                 );
             }
-
-            let http_client = if attempt == 0 {
-                &self.stream_http
-            } else {
-                &self.stream_http_fresh
-            };
 
             let url = build_stream_generate_url(&req_cfg);
             let headers = build_stream_headers_for_selection(
@@ -748,7 +724,11 @@ impl NimjiClient {
             let attempt_started = Instant::now();
             let res = match tokio::time::timeout(
                 header_timeout,
-                http_client.post(&url).headers(headers).body(body).send(),
+                self.stream_http
+                    .post(&url)
+                    .headers(headers)
+                    .body(body)
+                    .send(),
             )
             .await
             {
@@ -787,6 +767,25 @@ impl NimjiClient {
             let mut received_meaningful_frame = false;
             let mut stream = res.bytes_stream();
             let mut stalled_before_content = false;
+            let mut timed_out_without_content = false;
+
+            // Keep total multi-attempt wait well below mobile/Cloudflare ~60s stream cutoffs
+            // (10s -> 12s -> 16s = 38s worst case for chat; 40s -> 55s for dedicated image ops).
+            let first_budget = if is_dedicated_image_op {
+                if attempt == 0 {
+                    first_token_timeout
+                } else {
+                    first_token_timeout.saturating_add(Duration::from_secs(15))
+                }
+            } else {
+                match attempt {
+                    0 => first_token_timeout,
+                    1 => first_token_timeout.saturating_add(Duration::from_secs(2)),
+                    _ => first_token_timeout
+                        .saturating_add(Duration::from_secs(6))
+                        .min(idle_timeout),
+                }
+            };
 
             loop {
                 let elapsed = started.elapsed();
@@ -802,22 +801,19 @@ impl NimjiClient {
                 let wait = if !received_meaningful_frame {
                     // Enforce a hard wall-clock budget for the first meaningful frame on this
                     // attempt so trickling keepalive/metadata frames cannot stretch a silent hang.
-                    let first_budget = if attempt + 1 < MAX_ATTEMPTS {
-                        first_token_timeout
-                    } else {
-                        first_token_timeout.max(idle_timeout)
-                    };
                     let spent = attempt_started.elapsed();
                     if spent >= first_budget {
-                        if attempt + 1 < MAX_ATTEMPTS {
-                            last_connect_err = Some(NimjiError::HttpStatus {
-                                status: 504,
-                                body: format!(
-                                    "Upstream Gemini stalled before first token ({:?})",
-                                    first_budget
-                                ),
-                            });
+                        last_connect_err = Some(NimjiError::HttpStatus {
+                            status: 504,
+                            body: format!(
+                                "Upstream Gemini stalled before first token ({:?})",
+                                first_budget
+                            ),
+                        });
+                        if attempt + 1 < max_attempts {
                             stalled_before_content = true;
+                        } else {
+                            timed_out_without_content = true;
                         }
                         break;
                     }
@@ -850,7 +846,7 @@ impl NimjiClient {
                         }
                     }
                     Ok(Some(Err(err))) => {
-                        if !received_meaningful_frame && attempt + 1 < MAX_ATTEMPTS {
+                        if !received_meaningful_frame && attempt + 1 < max_attempts {
                             last_connect_err = Some(NimjiError::Transport(err));
                             stalled_before_content = true;
                             break;
@@ -873,7 +869,7 @@ impl NimjiClient {
                         if !received_meaningful_frame
                             && status_code == 200
                             && raw_bytes.len() < 128
-                            && attempt + 1 < MAX_ATTEMPTS
+                            && attempt + 1 < max_attempts
                         {
                             last_connect_err = Some(NimjiError::HttpStatus {
                                 status: 502,
@@ -886,15 +882,19 @@ impl NimjiClient {
                         break;
                     }
                     Err(_) => {
-                        if !received_meaningful_frame && attempt + 1 < MAX_ATTEMPTS {
+                        if !received_meaningful_frame {
                             last_connect_err = Some(NimjiError::HttpStatus {
                                 status: 504,
                                 body: format!(
                                     "Upstream Gemini stalled before emitting first content frame ({:?})",
-                                    first_token_timeout
+                                    first_budget
                                 ),
                             });
-                            stalled_before_content = true;
+                            if attempt + 1 < max_attempts {
+                                stalled_before_content = true;
+                            } else {
+                                timed_out_without_content = true;
+                            }
                             break;
                         }
                         debug!(
@@ -909,7 +909,9 @@ impl NimjiClient {
             if stalled_before_content {
                 continue;
             }
-            last_connect_err = None;
+            if !timed_out_without_content {
+                last_connect_err = None;
+            }
             break;
         }
 
@@ -931,6 +933,45 @@ impl NimjiClient {
             streamed_chunks
         };
         let extracted = extract_response(&chunks, Some(&raw));
+
+        // Surface concrete Gemini RPC errors (rate-limit 1052, auth 7/16, invalid conversation 1037)
+        // instead of returning an empty reply and poisoning the session with half-populated handles.
+        if extracted.text.is_none()
+            && extracted.image_urls.is_empty()
+            && let Some(rpc_code) = extract_stream_rpc_error(&chunks)
+        {
+            if (rpc_code == 7 || rpc_code == 16) && !has_refreshed_for_auth {
+                let refreshed = self.refresh_session().await;
+                if refreshed.signed_in {
+                    return Box::pin(self.run_generate(options, conversation, delta_tx, true))
+                        .await;
+                }
+                return Err(NimjiError::SignedOutSession(
+                    refreshed.reason.unwrap_or_else(|| {
+                        format!(
+                            "Gemini StreamGenerate rejected (RPC code {rpc_code}); sync signed-in cookies."
+                        )
+                    }),
+                ));
+            }
+            let (status, msg) = match rpc_code {
+                1052 => (
+                    429,
+                    "Gemini rate limit reached (RPC 1052) — wait a few seconds and retry."
+                        .to_string(),
+                ),
+                1037 => (
+                    502,
+                    "Gemini rejected the conversation checkpoint (RPC 1037) — try Regenerate or start a New Chat."
+                        .to_string(),
+                ),
+                _ => (
+                    502,
+                    format!("Upstream Gemini StreamGenerate returned RPC error {rpc_code}"),
+                ),
+            };
+            return Err(NimjiError::HttpStatus { status, body: msg });
+        }
 
         // If Gemini refused image generation due to stale cookies, attempt one session refresh & retry.
         if !has_refreshed_for_auth

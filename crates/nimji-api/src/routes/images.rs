@@ -5,8 +5,8 @@ use axum::Json;
 use axum::extract::{Multipart, State};
 use base64::Engine;
 use nimji_core::{
-    ConversationState, GenerateOptions, GroundingSource, ImageAttachment, ModelMode, SessionTurn,
-    StreamMeta, infer_mime_type,
+    ConversationState, GenerateOptions, GroundingSource, ImageAttachment, SessionTurn, StreamMeta,
+    infer_mime_type,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -203,7 +203,8 @@ pub async fn generate_image(
 
     let full_prompt = format!("{} {prompt}", state.server_config.image_gen_prompt_prefix);
     let mut opts = GenerateOptions::new(full_prompt.clone());
-    opts.model = ModelMode::Thinking;
+    // Keep default Fast/Auto routing (instead of forcing Thinking) so image generation stays
+    // responsive and subsequent Chat turns on the same session don't inherit heavy Thinking bias.
     opts.include_images = true;
     opts.save_images = true;
     opts.image_output_dir = Some(output_dir);
@@ -212,20 +213,29 @@ pub async fn generate_image(
         .client
         .generate(opts, Some(prev_conv.clone()), None)
         .await?;
-    state
-        .sessions
-        .record_turn(
-            &session_id,
-            SessionTurn {
-                prompt: full_prompt,
-                response_text: result.text.clone(),
-                model_label: Some("Image Generation".to_string()),
-                parent_conversation: prev_conv.clone(),
-                conversation: result.conversation.clone(),
-                timestamp_ms: now_epoch_ms(),
-            },
-        )
-        .await?;
+    let effective_conv = if result.conversation.choice_id.is_some()
+        && (!result.saved_image_paths.is_empty()
+            || !result.image_urls.is_empty()
+            || result.text.is_some())
+    {
+        state
+            .sessions
+            .record_turn(
+                &session_id,
+                SessionTurn {
+                    prompt: full_prompt,
+                    response_text: result.text.clone(),
+                    model_label: Some("Image Generation".to_string()),
+                    parent_conversation: prev_conv.clone(),
+                    conversation: result.conversation.clone(),
+                    timestamp_ms: now_epoch_ms(),
+                },
+            )
+            .await?;
+        result.conversation
+    } else {
+        prev_conv.clone()
+    };
 
     let images = build_saved_items(
         &result.saved_image_paths,
@@ -241,7 +251,7 @@ pub async fn generate_image(
         images,
         source_urls: result.image_urls,
         parent_conversation: prev_conv,
-        conversation: result.conversation,
+        conversation: effective_conv,
         meta: result.meta,
     }))
 }
@@ -278,20 +288,29 @@ pub async fn search_images(
         .client
         .generate(opts, Some(prev_conv.clone()), None)
         .await?;
-    state
-        .sessions
-        .record_turn(
-            &session_id,
-            SessionTurn {
-                prompt: full_prompt,
-                response_text: result.text.clone(),
-                model_label: Some("Image Search".to_string()),
-                parent_conversation: prev_conv.clone(),
-                conversation: result.conversation.clone(),
-                timestamp_ms: now_epoch_ms(),
-            },
-        )
-        .await?;
+    let effective_conv = if result.conversation.choice_id.is_some()
+        && (!result.saved_image_paths.is_empty()
+            || !result.image_urls.is_empty()
+            || result.text.is_some())
+    {
+        state
+            .sessions
+            .record_turn(
+                &session_id,
+                SessionTurn {
+                    prompt: full_prompt,
+                    response_text: result.text.clone(),
+                    model_label: Some("Image Search".to_string()),
+                    parent_conversation: prev_conv.clone(),
+                    conversation: result.conversation.clone(),
+                    timestamp_ms: now_epoch_ms(),
+                },
+            )
+            .await?;
+        result.conversation
+    } else {
+        prev_conv.clone()
+    };
 
     let images = build_saved_items(
         &result.saved_image_paths,
@@ -307,7 +326,7 @@ pub async fn search_images(
         source_urls: result.image_urls,
         sources: result.sources,
         parent_conversation: prev_conv,
-        conversation: result.conversation,
+        conversation: effective_conv,
         meta: result.meta,
     }))
 }

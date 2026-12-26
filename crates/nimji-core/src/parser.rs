@@ -562,6 +562,31 @@ fn extract_structured_choice(payload: &Value) -> Option<StructuredChoice> {
     })
 }
 
+/// Detects RPC-level error frames inside a `StreamGenerate` response (for example
+/// `[["wrb.fr", null, null, null, null, [1037]]]` or `[["er", ..., code]]`) so callers
+/// receive a concrete error instead of silently treating an error frame as an empty reply.
+pub fn extract_stream_rpc_error(chunks: &[Value]) -> Option<u64> {
+    for chunk in chunks {
+        for entry in decode_wrb_frame(chunk) {
+            let Some(arr) = entry.as_array() else {
+                continue;
+            };
+            let tag = arr.first().and_then(Value::as_str);
+            if tag == Some("er") {
+                return Some(arr.get(5).and_then(Value::as_u64).unwrap_or(500));
+            }
+            if tag == Some("wrb.fr")
+                && arr.get(2).is_some_and(Value::is_null)
+                && let Some(err_arr) = arr.get(5).and_then(Value::as_array)
+                && let Some(code) = err_arr.first().and_then(Value::as_u64)
+            {
+                return Some(code);
+            }
+        }
+    }
+    None
+}
+
 /// Fast-path extractor for a single live `StreamGenerate` frame.
 ///
 /// Reads only the canonical `rc_*` structured choice text and reasoning trace without

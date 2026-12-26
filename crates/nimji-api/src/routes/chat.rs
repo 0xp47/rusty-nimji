@@ -313,20 +313,27 @@ pub async fn chat(
         build_saved_items(&result.saved_image_paths, "/images/generated", false).await
     };
 
-    state
-        .sessions
-        .record_turn(
-            &session_id,
-            SessionTurn {
-                prompt,
-                response_text: result.text.clone(),
-                model_label: Some(resolved_model.label.clone()),
-                parent_conversation: prev_conv.clone(),
-                conversation: result.conversation.clone(),
-                timestamp_ms: now_epoch_ms(),
-            },
-        )
-        .await?;
+    let has_content =
+        result.text.is_some() || !saved_images.is_empty() || !result.image_urls.is_empty();
+    let effective_conv = if has_content && result.conversation.choice_id.is_some() {
+        state
+            .sessions
+            .record_turn(
+                &session_id,
+                SessionTurn {
+                    prompt,
+                    response_text: result.text.clone(),
+                    model_label: Some(resolved_model.label.clone()),
+                    parent_conversation: prev_conv.clone(),
+                    conversation: result.conversation.clone(),
+                    timestamp_ms: now_epoch_ms(),
+                },
+            )
+            .await?;
+        result.conversation
+    } else {
+        prev_conv.clone()
+    };
 
     Ok(ApiOk::new(ChatResponse {
         session_id,
@@ -338,7 +345,7 @@ pub async fn chat(
         image_urls: result.image_urls,
         sources: result.sources,
         parent_conversation: prev_conv,
-        conversation: result.conversation,
+        conversation: effective_conv,
         meta: result.meta,
     }))
 }
@@ -447,20 +454,28 @@ pub async fn chat_stream(
                 } else {
                     build_saved_items(&result.saved_image_paths, "/images/generated", false).await
                 };
-                let _ = state_clone
-                    .sessions
-                    .record_turn(
-                        &session_id,
-                        SessionTurn {
-                            prompt,
-                            response_text: result.text.clone(),
-                            model_label: Some(resolved_model.label.clone()),
-                            parent_conversation: prev_conv.clone(),
-                            conversation: result.conversation.clone(),
-                            timestamp_ms: now_epoch_ms(),
-                        },
-                    )
-                    .await;
+                let has_content = result.text.is_some()
+                    || !saved_images.is_empty()
+                    || !result.image_urls.is_empty();
+                let effective_conv = if has_content && result.conversation.choice_id.is_some() {
+                    let _ = state_clone
+                        .sessions
+                        .record_turn(
+                            &session_id,
+                            SessionTurn {
+                                prompt,
+                                response_text: result.text.clone(),
+                                model_label: Some(resolved_model.label.clone()),
+                                parent_conversation: prev_conv.clone(),
+                                conversation: result.conversation.clone(),
+                                timestamp_ms: now_epoch_ms(),
+                            },
+                        )
+                        .await;
+                    result.conversation
+                } else {
+                    prev_conv.clone()
+                };
                 let done_payload = ChatResponse {
                     session_id,
                     model: Some(resolved_model.id),
@@ -471,7 +486,7 @@ pub async fn chat_stream(
                     image_urls: result.image_urls,
                     sources: result.sources,
                     parent_conversation: prev_conv,
-                    conversation: result.conversation,
+                    conversation: effective_conv,
                     meta: result.meta,
                 };
                 if let Ok(json) = serde_json::to_string(&done_payload) {
@@ -492,7 +507,7 @@ pub async fn chat_stream(
 
     let stream = UnboundedReceiverStream::new(sse_rx).map(Ok::<Event, Infallible>);
     let mut response = Sse::new(stream)
-        .keep_alive(KeepAlive::new().interval(Duration::from_secs(5)))
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(4)))
         .into_response();
     response.headers_mut().insert(
         header::CACHE_CONTROL,

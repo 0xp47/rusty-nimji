@@ -3073,7 +3073,10 @@
               botMsg.elapsedLabel = "Stopped";
             } else {
               botMsg.isError = true;
-              botMsg.text = err instanceof Error ? err.message : String(err);
+              const rawMsg = err instanceof Error ? err.message : String(err);
+              botMsg.text = /network error|failed to fetch|load failed/i.test(rawMsg)
+                ? "Connection interrupted while waiting for Gemini — tap Regenerate to retry."
+                : rawMsg;
             }
           } finally {
             window.clearInterval(timerId);
