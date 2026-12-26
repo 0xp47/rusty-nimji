@@ -11,15 +11,34 @@ import {
 import { buildEnvBlock, inspectAuthCookies, normalizeEnvValue } from "../shared/env.js";
 import {
   clearCaptureState,
+  readAutoSyncMeta,
   readCaptureState,
   readSyncSettings,
+  writeAutoSyncMeta,
   writeCaptureState,
   writeSyncSettings,
 } from "../shared/storage.js";
 import { collectGeminiCookiesHeader } from "./cookies.js";
 import { parseGeminiRpcRequest } from "./interceptor.js";
 
-let lastAutoSyncAt = 0;
+const AUTO_SYNC_DEBOUNCE_MS = 650;
+let autoSyncTimer = null;
+let autoSyncInFlight = false;
+let pendingAutoSyncStoreId;
+
+function computePayloadDigest(exported) {
+  const raw = `${exported.cookies}|${exported.atToken}|${exported.fSid}|${exported.blParam}`;
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return `${(h2 >>> 0).toString(16).padStart(8, "0")}${(h1 >>> 0).toString(16).padStart(8, "0")}`;
+}
 
 function detectBrowserName() {
   const ua = typeof navigator !== "undefined" ? navigator.userAgent || "" : "";
@@ -146,28 +165,62 @@ async function pushCredentialsToServer(settings, storeId) {
     return { ok: false, status: res.status, error: msg };
   }
 
+  await writeAutoSyncMeta({
+    lastAutoSyncAt: Date.now(),
+    lastDigest: computePayloadDigest(exported),
+    lastApiUrl: apiUrl,
+  });
+
   return { ok: true, data: body.data };
 }
 
-async function maybeAutoSync(storeId) {
-  const now = Date.now();
-  if (now - lastAutoSyncAt < AUTO_SYNC_COOLDOWN_MS) return;
-  const settings = await readSyncSettings();
-  if (!settings.autoSync) return;
-
-  lastAutoSyncAt = now;
+async function runAutoSyncNow(storeId) {
+  if (autoSyncInFlight) return;
+  autoSyncInFlight = true;
   try {
+    const [settings, meta] = await Promise.all([readSyncSettings(), readAutoSyncMeta()]);
+    if (!settings.autoSync) return;
+
+    const apiUrl = normalizeApiUrl(settings.apiUrl);
+    const now = Date.now();
+    const exported = await buildExportPayload(storeId);
+    if (!exported.hasAll) return;
+
+    const digest = computePayloadDigest(exported);
+    const sameEndpoint = meta.lastApiUrl === apiUrl;
+    const sameCredentials = sameEndpoint && meta.lastDigest === digest;
+    const withinCooldown = sameEndpoint && now - meta.lastAutoSyncAt < AUTO_SYNC_COOLDOWN_MS;
+
+    // Skip pushing identical credentials repeatedly across MV3 service-worker wakeups,
+    // and enforce the cooldown window even when non-auth cookies change rapidly.
+    if (sameCredentials || withinCooldown) {
+      return;
+    }
+
     await pushCredentialsToServer(settings, storeId);
   } catch {
     /* server offline — ignore silently during background auto-sync */
+  } finally {
+    autoSyncInFlight = false;
   }
+}
+
+function scheduleAutoSync(storeId) {
+  if (storeId) pendingAutoSyncStoreId = storeId;
+  if (autoSyncTimer !== null) return;
+  autoSyncTimer = setTimeout(() => {
+    const sid = pendingAutoSyncStoreId;
+    autoSyncTimer = null;
+    pendingAutoSyncStoreId = undefined;
+    void runAutoSyncNow(sid);
+  }, AUTO_SYNC_DEBOUNCE_MS);
 }
 
 chrome.webRequest.onBeforeRequest.addListener(
   (details) => {
     const parsed = parseGeminiRpcRequest(details);
     if (parsed) {
-      void mergeCapture(parsed).then(() => maybeAutoSync(undefined));
+      void mergeCapture(parsed).then(() => scheduleAutoSync(undefined));
     }
   },
   {
@@ -180,7 +233,7 @@ chrome.cookies.onChanged.addListener((changeInfo) => {
   if (changeInfo.removed || !changeInfo.cookie) return;
   const { domain, name, storeId } = changeInfo.cookie;
   if (AUTO_SYNC_WATCH_COOKIES.has(name) && domain.endsWith(GEMINI_URLS.googleDomain)) {
-    void maybeAutoSync(storeId);
+    scheduleAutoSync(storeId);
   }
 });
 

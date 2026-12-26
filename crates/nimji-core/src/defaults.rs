@@ -45,10 +45,11 @@ pub const IMAGE_FALLBACK_USER_AGENT: &str =
 
 // ── Runtime Timeouts, Pool & Download Limits ─────────────────────────────────
 pub const STREAM_HEADER_TIMEOUT_MS: u64 = 12_000;
-pub const STREAM_IDLE_TIMEOUT_MS: u64 = 60_000;
+pub const STREAM_FIRST_TOKEN_TIMEOUT_MS: u64 = 14_000;
+pub const STREAM_IDLE_TIMEOUT_MS: u64 = 25_000;
 pub const STREAM_MAX_DURATION_MS: u64 = 180_000;
-pub const IMAGE_STREAM_IDLE_TIMEOUT_MS: u64 = 120_000;
-pub const IMAGE_STREAM_MAX_DURATION_MS: u64 = 600_000;
+pub const IMAGE_STREAM_IDLE_TIMEOUT_MS: u64 = 90_000;
+pub const IMAGE_STREAM_MAX_DURATION_MS: u64 = 300_000;
 
 pub const CONNECT_TIMEOUT_MS: u64 = 10_000;
 pub const IMAGE_CONNECT_TIMEOUT_MS: u64 = 12_000;

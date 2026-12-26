@@ -394,4 +394,46 @@ async fn operations_dashboard_and_telemetry_endpoints_serve_cleanly() {
     let raw_tel = tel_json.to_string();
     assert!(!raw_tel.contains("dash-secret"));
     assert!(!raw_tel.contains("SID=s"));
+
+    // Telemetry normalizes random 404 probes into a single bucket so endpoint cardinality stays bounded
+    for i in 0..25 {
+        let _ = app
+            .clone()
+            .oneshot(
+                Request::get(format!("/random-scanner-probe-{i}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+    }
+    let tel_after = app
+        .oneshot(Request::get("/telemetry").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let tel_after_json = body_json(tel_after).await;
+    let endpoints = tel_after_json["data"]["endpoints"].as_array().unwrap();
+    assert!(endpoints.len() <= 10);
+    assert!(
+        endpoints
+            .iter()
+            .any(|e| e["path"] == "/* (404)" && e["hits"] == 25)
+    );
+}
+
+#[tokio::test]
+async fn rewind_out_of_range_reports_changed_false() {
+    let app = test_app(None);
+    let res = app
+        .oneshot(
+            Request::post("/api/v1/sessions/empty-sess/rewind")
+                .header("content-type", "application/json")
+                .body(Body::from(json!({ "turn_index": 5 }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let j = body_json(res).await;
+    assert_eq!(j["data"]["changed"], false);
 }

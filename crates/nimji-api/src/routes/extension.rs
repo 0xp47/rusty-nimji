@@ -6,6 +6,14 @@ use nimji_core::{NimjiAuth, SessionAuthStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::OnceLock;
+use tokio::sync::Mutex;
+use uuid::Uuid;
+
+fn env_write_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
 
 #[derive(Debug, Deserialize, Default)]
 pub struct ExtensionStatusQuery {
@@ -96,6 +104,8 @@ pub async fn upsert_env_credentials(
     f_sid: &str,
     bl_param: Option<&str>,
 ) -> std::io::Result<()> {
+    let _write_guard = env_write_lock().lock().await;
+
     let mut updates: Vec<(&str, String)> = vec![
         ("COOKIES", format_env_single_quoted(cookies)),
         ("AT_TOKEN", format_env_single_quoted(at_token)),
@@ -144,7 +154,14 @@ pub async fn upsert_env_credentials(
     }
 
     let content = format!("{}\n", output_lines.join("\n"));
-    tokio::fs::write(path, content).await
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let tmp_path = parent.join(format!(".env.tmp.{}", Uuid::new_v4().simple()));
+    tokio::fs::write(&tmp_path, content).await?;
+    if let Err(err) = tokio::fs::rename(&tmp_path, path).await {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err(err);
+    }
+    Ok(())
 }
 
 async fn build_status_response(state: &AppState, probe: bool) -> ExtensionStatusResponse {

@@ -19,7 +19,7 @@ base64 = "0.23"
 futures-util = "0.3"
 memory-stats = "1.2"
 regex = "1"
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "charset", "stream", "gzip", "brotli", "deflate", "json"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "charset", "stream", "gzip", "brotli", "deflate", "json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

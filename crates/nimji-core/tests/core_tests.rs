@@ -359,7 +359,7 @@ fn user_status_parser_filters_locked_and_non_chat_models_and_encodes_routing_hea
                     null,
                     false,
                     null,
-                    "New",
+                    "Helium4p0",
                     true,
                     "New",
                     "Everyday help",
@@ -463,6 +463,7 @@ fn user_status_parser_filters_locked_and_non_chat_models_and_encodes_routing_hea
     );
     assert!(catalog.models[0].is_default);
 
+    // Verify internal tag e[9] ("Helium4p0") is ignored in favor of UI badge e[11] ("New")
     assert_eq!(catalog.models[1].title, "Everyday help");
     assert_eq!(catalog.models[1].short_name, "Helium");
     assert_eq!(catalog.models[1].badge.as_deref(), Some("New"));
@@ -475,12 +476,15 @@ fn user_status_parser_filters_locked_and_non_chat_models_and_encodes_routing_hea
     assert_eq!(catalog.models[2].short_name, "Neon");
     assert_eq!(catalog.models[2].thinking_level, Some(2));
 
-    // Verify compact JSPB encoding for Neon selection
+    // Verify compact JSPB encoding for Neon selection:
+    // field 9 = [4, 33], field 12 (userTier) = null so Pro/Ultra models never conflict with Free=1!
     let sel = catalog.models[2].to_selection();
     let encoded = build_ext_525001261_header_value(&sel).expect("non-empty jspb");
     let arr: Value = serde_json::from_str(&encoded).unwrap();
     assert_eq!(arr[0], json!(1));
     assert_eq!(arr[4], json!("5bf011840784117a"));
+    assert_eq!(arr[8], json!([4, 33]));
+    assert!(arr[11].is_null());
     assert_eq!(arr[14], json!(3));
     assert_eq!(arr[15], json!(2));
 
@@ -798,9 +802,77 @@ async fn session_manager_isolates_and_persists_multiple_sessions() {
     assert_eq!(after_redo.turns.len(), 2);
 
     // Rewind to turn 1 prepares session to edit/regenerate turn 2
-    let rewound = mgr2.rewind_to_turn("session-hist", 1, None).await.unwrap();
+    let (changed, rewound) = mgr2.rewind_to_turn("session-hist", 1, None).await.unwrap();
+    assert!(changed);
     assert_eq!(rewound.conversation, t1_conv);
     assert_eq!(rewound.turns.len(), 1);
+
+    // Out-of-range rewind is a safe no-op returning changed == false
+    let (changed_noop, unchanged) = mgr2.rewind_to_turn("session-hist", 99, None).await.unwrap();
+    assert!(!changed_noop);
+    assert_eq!(unchanged.turns.len(), 1);
+
+    // Distinct special-char session IDs must never collide onto the same disk file
+    mgr2.set(
+        "user/a",
+        ConversationState {
+            conversation_id: Some("c_slash".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    mgr2.set(
+        "user:a",
+        ConversationState {
+            conversation_id: Some("c_colon".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let mgr3 = SessionManager::with_directory(&tmp);
+    assert_eq!(
+        mgr3.get("user/a").await.conversation_id.as_deref(),
+        Some("c_slash")
+    );
+    assert_eq!(
+        mgr3.get("user:a").await.conversation_id.as_deref(),
+        Some("c_colon")
+    );
+
+    // Concurrent updates on the same session must not lose turns
+    let mgr_arc = std::sync::Arc::new(mgr3);
+    let mut handles = Vec::new();
+    for i in 0..8usize {
+        let m = std::sync::Arc::clone(&mgr_arc);
+        handles.push(tokio::spawn(async move {
+            m.record_turn(
+                "session-concurrent",
+                SessionTurn {
+                    prompt: format!("P{i}"),
+                    response_text: Some(format!("A{i}")),
+                    model_label: Some("Auto".into()),
+                    parent_conversation: ConversationState::default(),
+                    conversation: ConversationState {
+                        conversation_id: Some("c_conc".into()),
+                        response_id: Some(format!("r_{i}")),
+                        choice_id: Some(format!("rc_{i}")),
+                    },
+                    timestamp_ms: i as u64,
+                },
+            )
+            .await
+            .unwrap();
+        }));
+    }
+    for h in handles {
+        h.await.unwrap();
+    }
+    assert_eq!(
+        mgr_arc.get_record("session-concurrent").await.turns.len(),
+        8
+    );
 
     // Verify Gemini conversation mutation RPC payload encodings
     assert_eq!(
@@ -820,5 +892,19 @@ async fn session_manager_isolates_and_persists_multiple_sessions() {
         r#"["c_abc123","r_1","rc_1"]"#
     );
 
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn env_parser_unescapes_single_quoted_apostrophes() {
+    let tmp = std::env::temp_dir().join(format!("rusty-nimji-esc-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let env_path = tmp.join(".env");
+    std::fs::write(&env_path, "COOKIES='a=1; b=it'\\''s_ok'\n").unwrap();
+    let parsed = parse_env_file(&env_path);
+    assert_eq!(
+        parsed.get("COOKIES").map(String::as_str),
+        Some("a=1; b=it's_ok")
+    );
     let _ = std::fs::remove_dir_all(&tmp);
 }

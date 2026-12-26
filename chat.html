@@ -2609,6 +2609,10 @@
           editingMsgIdx = null;
 
           const undoneUser = removed.find((m) => m.role === "user");
+          const undoneBot = removed.find((m) => m.role === "assistant");
+          const wasCommitted = Boolean(
+            undoneBot && (undoneBot.committed || undoneBot.conversation?.conversation_id),
+          );
           if (undoneUser?.text && !$("promptInput").value.trim()) {
             $("promptInput").value = undoneUser.text;
             autoResizeTextarea();
@@ -2616,6 +2620,11 @@
 
           persistConversations();
           renderMessages();
+
+          if (!wasCommitted) {
+            showToast("Removed uncommitted turn");
+            return;
+          }
 
           try {
             const res = await fetch(
@@ -2650,6 +2659,15 @@
           editingMsgIdx = null;
           persistConversations();
           renderMessages();
+
+          const restoredBot = restored.find((m) => m.role === "assistant");
+          const wasCommitted = Boolean(
+            restoredBot && (restoredBot.committed || restoredBot.conversation?.conversation_id),
+          );
+          if (!wasCommitted) {
+            showToast("Restored turn");
+            return;
+          }
 
           try {
             const res = await fetch(
@@ -2885,6 +2903,16 @@
               botMsg.text = json.data.text || (json.data.images?.length ? "Generated image:" : "No image returned.");
               botMsg.thought = json.data.thought || "";
               botMsg.images = json.data.images || [];
+              botMsg.committed = true;
+              if (json.data.parent_conversation) {
+                botMsg.parentConversation = json.data.parent_conversation;
+              }
+              if (json.data.conversation) {
+                botMsg.conversation = json.data.conversation;
+                if (json.data.conversation.conversation_id) {
+                  conv.geminiConversationId = json.data.conversation.conversation_id;
+                }
+              }
             } else if (currentMode === "search") {
               const res = await fetch(`${settings.apiUrl}/api/v1/images/search`, {
                 method: "POST",
@@ -2899,6 +2927,16 @@
               botMsg.text = json.data.text || `Found ${(json.data.images || []).length} images:`;
               botMsg.images = json.data.images || [];
               botMsg.sources = json.data.sources || [];
+              botMsg.committed = true;
+              if (json.data.parent_conversation) {
+                botMsg.parentConversation = json.data.parent_conversation;
+              }
+              if (json.data.conversation) {
+                botMsg.conversation = json.data.conversation;
+                if (json.data.conversation.conversation_id) {
+                  conv.geminiConversationId = json.data.conversation.conversation_id;
+                }
+              }
             } else {
               let imageAttachment = null;
               if (pendingFile) {
@@ -2936,8 +2974,10 @@
               const reader = res.body.getReader();
               const decoder = new TextDecoder();
               let buffer = "";
+              let streamDone = false;
 
               const processFrame = (frame) => {
+                if (streamDone) return;
                 const lines = frame.split(/\r?\n/);
                 let ev = "";
                 const dataParts = [];
@@ -2973,6 +3013,8 @@
                     scheduleBotPatch();
                   }
                 } else if (ev === "done") {
+                  streamDone = true;
+                  botMsg.committed = true;
                   if (payload.model_label) usedModelLabel = payload.model_label;
                   if (payload.text) botMsg.text = payload.text;
                   if (payload.thought) botMsg.thought = payload.thought;
@@ -2996,6 +3038,7 @@
                     }
                   }
                 } else if (ev === "error") {
+                  streamDone = true;
                   throw new Error(payload.message || payload.code || "Stream error");
                 }
               };

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Rusty Nimji Auth Bridge",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Connect your signed-in Gemini session to rusty-nimji with dedicated API settings, one-click/auto hot-sync, and clean .env export.",
   "permissions": ["cookies", "storage", "webRequest", "tabs", "scripting"],
   "host_permissions": [

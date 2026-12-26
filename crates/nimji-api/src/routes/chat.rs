@@ -388,7 +388,7 @@ pub async fn chat_stream(
     let _ = sse_tx.send(Event::default().event("ready").data(ready_payload));
 
     let sse_tx_deltas = sse_tx.clone();
-    tokio::spawn(async move {
+    let delta_forwarder = tokio::spawn(async move {
         while let Some(delta) = delta_rx.recv().await {
             let (ev_name, payload) = match delta {
                 StreamDelta::Thought(t) => ("thought", serde_json::json!({ "delta": t })),
@@ -429,9 +429,16 @@ pub async fn chat_stream(
                 .generate_with_deltas(opts, Some(prev_conv.clone()), Some(delta_tx));
 
         let res = tokio::select! {
-            _ = sse_tx.closed() => return,
+            _ = sse_tx.closed() => {
+                delta_forwarder.abort();
+                return;
+            }
             out = gen_fut => out,
         };
+
+        // Drain all buffered token/thought deltas into `sse_tx` before emitting `done`/`error`
+        // so clients never receive a trailing delta frame after the terminal event.
+        let _ = delta_forwarder.await;
 
         match res {
             Ok(result) => {
@@ -729,7 +736,7 @@ pub async fn rewind_session(
             .filter(|s| !s.is_empty())
     });
 
-    let record = state
+    let (changed, record) = state
         .sessions
         .rewind_to_turn(&session_id, req.turn_index, req.parent_conversation)
         .await?;
@@ -738,22 +745,24 @@ pub async fn rewind_session(
     let mut deleted_remote = false;
     let mut remote_error = None;
 
-    if req.turn_index == 0 && record.turns.is_empty() && req.delete_remote_if_empty {
-        if let Some(ref conv_id) = old_cid {
-            match state.client.delete_conversation(conv_id).await {
-                Ok(()) => deleted_remote = true,
-                Err(err) => remote_error = Some(err.to_string()),
+    if changed {
+        if req.turn_index == 0 && record.turns.is_empty() && req.delete_remote_if_empty {
+            if let Some(ref conv_id) = old_cid {
+                match state.client.delete_conversation(conv_id).await {
+                    Ok(()) => deleted_remote = true,
+                    Err(err) => remote_error = Some(err.to_string()),
+                }
             }
+        } else {
+            let (synced, err) = sync_remote_turn_pointer(&state, &record.conversation).await;
+            synced_remote = synced;
+            remote_error = err;
         }
-    } else {
-        let (synced, err) = sync_remote_turn_pointer(&state, &record.conversation).await;
-        synced_remote = synced;
-        remote_error = err;
     }
 
     Ok(ApiOk::new(SessionHistoryResponse {
         session_id,
-        changed: true,
+        changed,
         affected_turn: None,
         conversation: record.conversation,
         turn_count: record.turns.len(),

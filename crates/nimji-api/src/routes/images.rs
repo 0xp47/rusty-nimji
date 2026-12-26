@@ -5,11 +5,20 @@ use axum::Json;
 use axum::extract::{Multipart, State};
 use base64::Engine;
 use nimji_core::{
-    GenerateOptions, GroundingSource, ImageAttachment, ModelMode, StreamMeta, infer_mime_type,
+    ConversationState, GenerateOptions, GroundingSource, ImageAttachment, ModelMode, SessionTurn,
+    StreamMeta, infer_mime_type,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
 
 #[derive(Debug, Deserialize)]
 pub struct Base64UploadRequest {
@@ -64,6 +73,8 @@ pub struct ImageGenerateResponse {
     pub thought: Option<String>,
     pub images: Vec<SavedImageItem>,
     pub source_urls: Vec<String>,
+    pub parent_conversation: ConversationState,
+    pub conversation: ConversationState,
     pub meta: StreamMeta,
 }
 
@@ -74,6 +85,8 @@ pub struct ImageSearchResponse {
     pub images: Vec<SavedImageItem>,
     pub source_urls: Vec<String>,
     pub sources: Vec<GroundingSource>,
+    pub parent_conversation: ConversationState,
+    pub conversation: ConversationState,
     pub meta: StreamMeta,
 }
 
@@ -188,19 +201,30 @@ pub async fn generate_image(
     let prev_conv = state.sessions.get(&session_id).await;
     let output_dir = state.server_config.image_dir.join("generated");
 
-    let mut opts = GenerateOptions::new(format!(
-        "{} {prompt}",
-        state.server_config.image_gen_prompt_prefix
-    ));
+    let full_prompt = format!("{} {prompt}", state.server_config.image_gen_prompt_prefix);
+    let mut opts = GenerateOptions::new(full_prompt.clone());
     opts.model = ModelMode::Thinking;
     opts.include_images = true;
     opts.save_images = true;
     opts.image_output_dir = Some(output_dir);
 
-    let result = state.client.generate(opts, Some(prev_conv), None).await?;
+    let result = state
+        .client
+        .generate(opts, Some(prev_conv.clone()), None)
+        .await?;
     state
         .sessions
-        .set(&session_id, result.conversation.clone())
+        .record_turn(
+            &session_id,
+            SessionTurn {
+                prompt: full_prompt,
+                response_text: result.text.clone(),
+                model_label: Some("Image Generation".to_string()),
+                parent_conversation: prev_conv.clone(),
+                conversation: result.conversation.clone(),
+                timestamp_ms: now_epoch_ms(),
+            },
+        )
         .await?;
 
     let images = build_saved_items(
@@ -216,6 +240,8 @@ pub async fn generate_image(
         thought: result.thought,
         images,
         source_urls: result.image_urls,
+        parent_conversation: prev_conv,
+        conversation: result.conversation,
         meta: result.meta,
     }))
 }
@@ -242,18 +268,29 @@ pub async fn search_images(
     let prev_conv = state.sessions.get(&session_id).await;
     let output_dir = state.server_config.image_dir.join("searched");
 
-    let mut opts = GenerateOptions::new(format!(
-        "{} {query}",
-        state.server_config.image_search_prompt_prefix
-    ));
+    let full_prompt = format!("{} {query}", state.server_config.image_search_prompt_prefix);
+    let mut opts = GenerateOptions::new(full_prompt.clone());
     opts.include_images = true;
     opts.save_images = req.save_images;
     opts.image_output_dir = Some(output_dir);
 
-    let result = state.client.generate(opts, Some(prev_conv), None).await?;
+    let result = state
+        .client
+        .generate(opts, Some(prev_conv.clone()), None)
+        .await?;
     state
         .sessions
-        .set(&session_id, result.conversation.clone())
+        .record_turn(
+            &session_id,
+            SessionTurn {
+                prompt: full_prompt,
+                response_text: result.text.clone(),
+                model_label: Some("Image Search".to_string()),
+                parent_conversation: prev_conv.clone(),
+                conversation: result.conversation.clone(),
+                timestamp_ms: now_epoch_ms(),
+            },
+        )
         .await?;
 
     let images = build_saved_items(
@@ -269,6 +306,8 @@ pub async fn search_images(
         images,
         source_urls: result.image_urls,
         sources: result.sources,
+        parent_conversation: prev_conv,
+        conversation: result.conversation,
         meta: result.meta,
     }))
 }

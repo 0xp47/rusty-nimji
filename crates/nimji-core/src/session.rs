@@ -2,12 +2,15 @@ use crate::error::Result;
 use crate::types::ConversationState;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use tokio::sync::RwLock;
+use uuid::Uuid;
 
 const MAX_SESSION_FILE_BYTES: usize = 512 * 1024;
 const MAX_CONVERSATION_FIELD_LEN: usize = 4096;
 const MAX_STORED_TURNS: usize = 200;
+const MAX_IN_MEMORY_SESSIONS: usize = 1024;
 
 /// One recorded prompt/reply checkpoint inside a session, enabling undo, redo,
 /// edit-and-branch, and regeneration against Gemini's exact parent turn handles.
@@ -104,17 +107,24 @@ fn safe_session_filename(session_id: &str) -> String {
                 '_'
             }
         })
-        .take(96)
+        .take(80)
         .collect();
     if clean.is_empty() {
-        "default.json".to_string()
-    } else {
+        return "default.json".to_string();
+    }
+    if clean == session_id {
         format!("{clean}.json")
+    } else {
+        // Append a deterministic hash suffix when characters were sanitized or truncated
+        // so distinct session IDs never collide onto the same file on disk.
+        let mut hasher = DefaultHasher::new();
+        session_id.hash(&mut hasher);
+        format!("{clean}-{:016x}.json", hasher.finish())
     }
 }
 
 /// Thread-safe multi-session conversation manager supporting concurrent web users,
-/// undo/redo checkpoints, turn rewinding, metadata, and optional disk persistence.
+/// undo/redo checkpoints, turn rewinding, metadata, atomic disk persistence, and bounded RAM.
 #[derive(Debug)]
 pub struct SessionManager {
     sessions: RwLock<HashMap<String, SessionRecord>>,
@@ -164,14 +174,71 @@ impl SessionManager {
         mem_count.max(disk_count)
     }
 
+    async fn read_disk_record(&self, session_id: &str) -> Option<SessionRecord> {
+        let dir = self.persist_dir.as_ref()?;
+        let path = dir.join(safe_session_filename(session_id));
+        let bytes = tokio::fs::read(&path).await.ok()?;
+        if bytes.len() > MAX_SESSION_FILE_BYTES {
+            return None;
+        }
+        parse_session_bytes(&bytes)
+    }
+
     async fn persist_record(&self, session_id: &str, record: &SessionRecord) -> Result<()> {
         if let Some(ref dir) = self.persist_dir {
             tokio::fs::create_dir_all(dir).await?;
-            let path = dir.join(safe_session_filename(session_id));
+            let final_path = dir.join(safe_session_filename(session_id));
+            let tmp_path = dir.join(format!(".tmp-{}.json", Uuid::new_v4().simple()));
             let json = serde_json::to_string_pretty(record)?;
-            tokio::fs::write(path, json).await?;
+            tokio::fs::write(&tmp_path, json).await?;
+            if let Err(err) = tokio::fs::rename(&tmp_path, &final_path).await {
+                let _ = tokio::fs::remove_file(&tmp_path).await;
+                return Err(err.into());
+            }
         }
         Ok(())
+    }
+
+    fn enforce_memory_cap(map: &mut HashMap<String, SessionRecord>, keep_key: &str) {
+        if map.len() <= MAX_IN_MEMORY_SESSIONS {
+            return;
+        }
+        if let Some(evict_key) = map.keys().find(|k| k.as_str() != keep_key).cloned() {
+            map.remove(&evict_key);
+        }
+    }
+
+    /// Executes an atomic read-modify-write update on a session record under the write lock
+    /// so concurrent mutations on the same `session_id` never clobber each other.
+    async fn mutate_record<F, R>(
+        &self,
+        session_id: &str,
+        f: F,
+    ) -> Result<(R, Option<SessionRecord>)>
+    where
+        F: FnOnce(&mut SessionRecord) -> (R, bool),
+    {
+        let disk_fallback = if self.sessions.read().await.contains_key(session_id) {
+            None
+        } else {
+            self.read_disk_record(session_id).await
+        };
+
+        let (result, to_persist) = {
+            let mut guard = self.sessions.write().await;
+            let entry = guard
+                .entry(session_id.to_string())
+                .or_insert_with(|| disk_fallback.unwrap_or_default());
+            let (res, changed) = f(entry);
+            let snapshot = changed.then(|| entry.clone());
+            Self::enforce_memory_cap(&mut guard, session_id);
+            (res, snapshot)
+        };
+
+        if let Some(ref snap) = to_persist {
+            self.persist_record(session_id, snap).await?;
+        }
+        Ok((result, to_persist))
     }
 
     /// Loads the full [`SessionRecord`] (active conversation, metadata, turn history & redo stack).
@@ -180,18 +247,11 @@ impl SessionManager {
             return record;
         }
 
-        if let Some(ref dir) = self.persist_dir {
-            let path = dir.join(safe_session_filename(session_id));
-            if let Ok(bytes) = tokio::fs::read(&path).await
-                && bytes.len() <= MAX_SESSION_FILE_BYTES
-                && let Some(parsed) = parse_session_bytes(&bytes)
-            {
-                self.sessions
-                    .write()
-                    .await
-                    .insert(session_id.to_string(), parsed.clone());
-                return parsed;
-            }
+        if let Some(parsed) = self.read_disk_record(session_id).await {
+            let mut guard = self.sessions.write().await;
+            guard.insert(session_id.to_string(), parsed.clone());
+            Self::enforce_memory_cap(&mut guard, session_id);
+            return parsed;
         }
 
         SessionRecord::default()
@@ -204,13 +264,13 @@ impl SessionManager {
 
     /// Saves updated active [`ConversationState`] for `session_id` while preserving turn history.
     pub async fn set(&self, session_id: &str, state: ConversationState) -> Result<()> {
-        let mut record = self.get_record(session_id).await;
-        record.conversation = normalize_state(state);
-        self.sessions
-            .write()
-            .await
-            .insert(session_id.to_string(), record.clone());
-        self.persist_record(session_id, &record).await
+        let normalized = normalize_state(state);
+        self.mutate_record(session_id, move |record| {
+            record.conversation = normalized;
+            ((), true)
+        })
+        .await?;
+        Ok(())
     }
 
     /// Appends a completed turn checkpoint, advances active conversation handles, and clears redo.
@@ -222,88 +282,86 @@ impl SessionManager {
         turn.parent_conversation = normalize_state(turn.parent_conversation);
         turn.conversation = normalize_state(turn.conversation);
 
-        let mut record = self.get_record(session_id).await;
-        record.conversation = turn.conversation.clone();
-        record.turns.push(turn);
-        if record.turns.len() > MAX_STORED_TURNS {
-            let excess = record.turns.len() - MAX_STORED_TURNS;
-            record.turns.drain(..excess);
-        }
-        record.redo_stack.clear();
-
-        self.sessions
-            .write()
-            .await
-            .insert(session_id.to_string(), record.clone());
-        self.persist_record(session_id, &record).await?;
+        let (record, _) = self
+            .mutate_record(session_id, move |record| {
+                record.conversation = turn.conversation.clone();
+                record.turns.push(turn);
+                if record.turns.len() > MAX_STORED_TURNS {
+                    let excess = record.turns.len() - MAX_STORED_TURNS;
+                    record.turns.drain(..excess);
+                }
+                record.redo_stack.clear();
+                (record.clone(), true)
+            })
+            .await?;
         Ok(record)
     }
 
     /// Pops the most recent turn onto `redo_stack` and restores its `parent_conversation` handles.
     pub async fn undo(&self, session_id: &str) -> Result<Option<(SessionTurn, SessionRecord)>> {
-        let mut record = self.get_record(session_id).await;
-        let Some(undone) = record.turns.pop() else {
-            return Ok(None);
-        };
-        record.conversation = undone.parent_conversation.clone();
-        record.redo_stack.push(undone.clone());
-
-        self.sessions
-            .write()
-            .await
-            .insert(session_id.to_string(), record.clone());
-        self.persist_record(session_id, &record).await?;
-        Ok(Some((undone, record)))
+        let (out, _) = self
+            .mutate_record(session_id, |record| {
+                let Some(undone) = record.turns.pop() else {
+                    return (None, false);
+                };
+                record.conversation = undone.parent_conversation.clone();
+                record.redo_stack.push(undone.clone());
+                (Some((undone, record.clone())), true)
+            })
+            .await?;
+        Ok(out)
     }
 
     /// Restores the most recently undone turn from `redo_stack`.
     pub async fn redo(&self, session_id: &str) -> Result<Option<(SessionTurn, SessionRecord)>> {
-        let mut record = self.get_record(session_id).await;
-        let Some(restored) = record.redo_stack.pop() else {
-            return Ok(None);
-        };
-        record.conversation = restored.conversation.clone();
-        record.turns.push(restored.clone());
-
-        self.sessions
-            .write()
-            .await
-            .insert(session_id.to_string(), record.clone());
-        self.persist_record(session_id, &record).await?;
-        Ok(Some((restored, record)))
+        let (out, _) = self
+            .mutate_record(session_id, |record| {
+                let Some(restored) = record.redo_stack.pop() else {
+                    return (None, false);
+                };
+                record.conversation = restored.conversation.clone();
+                record.turns.push(restored.clone());
+                (Some((restored, record.clone())), true)
+            })
+            .await?;
+        Ok(out)
     }
 
     /// Rewinds the session to just before `turn_index` (for editing/regenerating/deleting from
     /// turn `turn_index`), pushing removed turns onto `redo_stack` so the action remains undoable.
+    /// Returns `(changed, record)`.
     pub async fn rewind_to_turn(
         &self,
         session_id: &str,
         turn_index: usize,
         explicit_parent: Option<ConversationState>,
-    ) -> Result<SessionRecord> {
-        let mut record = self.get_record(session_id).await;
-        if turn_index < record.turns.len() {
-            let removed: Vec<SessionTurn> = record.turns.drain(turn_index..).collect();
-            let restored_conv = removed
-                .first()
-                .map(|t| t.parent_conversation.clone())
-                .unwrap_or_default();
-            for t in removed.into_iter().rev() {
-                record.redo_stack.push(t);
-            }
-            record.conversation = explicit_parent
-                .map(normalize_state)
-                .unwrap_or(restored_conv);
-        } else if let Some(parent) = explicit_parent {
-            record.conversation = normalize_state(parent);
-        }
-
-        self.sessions
-            .write()
-            .await
-            .insert(session_id.to_string(), record.clone());
-        self.persist_record(session_id, &record).await?;
-        Ok(record)
+    ) -> Result<(bool, SessionRecord)> {
+        let (out, _) = self
+            .mutate_record(session_id, move |record| {
+                if turn_index < record.turns.len() {
+                    let removed: Vec<SessionTurn> = record.turns.drain(turn_index..).collect();
+                    let restored_conv = removed
+                        .first()
+                        .map(|t| t.parent_conversation.clone())
+                        .unwrap_or_default();
+                    for t in removed.into_iter().rev() {
+                        record.redo_stack.push(t);
+                    }
+                    record.conversation = explicit_parent
+                        .map(normalize_state)
+                        .unwrap_or(restored_conv);
+                    ((true, record.clone()), true)
+                } else if let Some(parent) = explicit_parent {
+                    let normalized = normalize_state(parent);
+                    let changed = record.conversation != normalized;
+                    record.conversation = normalized;
+                    ((changed, record.clone()), changed)
+                } else {
+                    ((false, record.clone()), false)
+                }
+            })
+            .await?;
+        Ok(out)
     }
 
     /// Updates local session title and/or pinned metadata.
@@ -313,24 +371,22 @@ impl SessionManager {
         title: Option<String>,
         pinned: Option<bool>,
     ) -> Result<SessionRecord> {
-        let mut record = self.get_record(session_id).await;
-        if let Some(t) = title {
-            let trimmed = t.trim().to_string();
-            record.title = if trimmed.is_empty() {
-                None
-            } else {
-                Some(trimmed)
-            };
-        }
-        if let Some(p) = pinned {
-            record.pinned = p;
-        }
-
-        self.sessions
-            .write()
-            .await
-            .insert(session_id.to_string(), record.clone());
-        self.persist_record(session_id, &record).await?;
+        let (record, _) = self
+            .mutate_record(session_id, move |record| {
+                if let Some(t) = title {
+                    let trimmed = t.trim().to_string();
+                    record.title = if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(trimmed)
+                    };
+                }
+                if let Some(p) = pinned {
+                    record.pinned = p;
+                }
+                (record.clone(), true)
+            })
+            .await?;
         Ok(record)
     }
 

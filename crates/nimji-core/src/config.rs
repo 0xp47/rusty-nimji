@@ -100,13 +100,15 @@ pub fn parse_env_file(path: &Path) -> HashMap<String, String> {
             continue;
         }
         let mut val = trimmed[idx + 1..].trim();
-        if (val.starts_with('"') && val.ends_with('"') && val.len() >= 2)
-            || (val.starts_with('\'') && val.ends_with('\'') && val.len() >= 2)
-        {
+        let unescaped = if val.starts_with('\'') && val.ends_with('\'') && val.len() >= 2 {
+            val[1..val.len() - 1].replace("'\\''", "'")
+        } else if val.starts_with('"') && val.ends_with('"') && val.len() >= 2 {
             val = &val[1..val.len() - 1];
-        }
-        map.entry(key.to_string())
-            .or_insert_with(|| val.to_string());
+            val.to_string()
+        } else {
+            val.to_string()
+        };
+        map.entry(key.to_string()).or_insert(unescaped);
     }
     map
 }
@@ -186,6 +188,12 @@ pub fn collect_merged_env(
     }
 
     for (k, v) in std::env::vars() {
+        // Allow empty `SESSION_DIR=""` to explicitly disable disk persistence,
+        // but ignore empty placeholder env vars (e.g. `API_KEY=""` from container panels)
+        // so `.env` / `config.jsonc` values are not shadowed.
+        if v.trim().is_empty() && k != "SESSION_DIR" {
+            continue;
+        }
         merged.entry(k).or_insert(v);
     }
 
@@ -520,6 +528,11 @@ pub fn load_config(
                 &env,
                 "STREAM_HEADER_TIMEOUT_MS",
                 defaults::STREAM_HEADER_TIMEOUT_MS,
+            ),
+            stream_first_token_timeout_ms: pick_u64(
+                &env,
+                "STREAM_FIRST_TOKEN_TIMEOUT_MS",
+                defaults::STREAM_FIRST_TOKEN_TIMEOUT_MS,
             ),
             stream_idle_timeout_ms: pick_u64(
                 &env,

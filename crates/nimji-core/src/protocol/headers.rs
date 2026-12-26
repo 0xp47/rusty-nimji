@@ -99,8 +99,12 @@ fn build_base_headers(config: &NimjiConfig) -> HeaderMap {
 }
 
 /// Encodes a [`ModelSelection`] into Gemini Web's `x-goog-ext-525001261-jspb` JSPB array
-/// (1-based proto fields: 1=requestSource, 5=modeId, 8=isTempChat, 9=capabilities, 12=userTier,
+/// (1-based proto fields: 1=requestSource, 5=modeId, 7=locale, 8=isTempChat, 9=capabilities,
 /// 15=modeCategory, 16=thinkingLevel, 25=modeVariantId, 26=routingVariantId).
+///
+/// Field 12 (`userTier`) is intentionally left unset (`null`) so Google infers the real account
+/// tier (Free / Pro / Ultra) from the authenticated session cookies instead of conflicting with
+/// Pro/Ultra model categories.
 pub fn build_ext_525001261_header_value(selection: &ModelSelection) -> Option<String> {
     if selection.is_empty() {
         return None;
@@ -114,8 +118,7 @@ pub fn build_ext_525001261_header_value(selection: &ModelSelection) -> Option<St
         fields[4] = Value::String(mode_id.trim().to_string());
     }
     fields[7] = json!(0);
-    fields[8] = json!([4]);
-    fields[11] = json!(1);
+    fields[8] = json!([4, 33]);
     if let Some(cat) = selection.mode_category
         && cat > 0
     {

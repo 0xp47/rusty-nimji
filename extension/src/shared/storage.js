@@ -4,6 +4,7 @@ import { DEFAULT_API_URL, normalizeApiUrl } from "./constants.js";
 
 const CAPTURE_KEY = "rustyNimjiCapture";
 const SYNC_SETTINGS_KEY = "rustyNimjiSyncSettings";
+const AUTO_SYNC_META_KEY = "rustyNimjiAutoSyncMeta";
 
 export function defaultCaptureState() {
   return {
@@ -54,4 +55,18 @@ export async function writeSyncSettings(patch) {
   };
   await chrome.storage.local.set({ [SYNC_SETTINGS_KEY]: next });
   return next;
+}
+
+export async function readAutoSyncMeta() {
+  const stored = await chrome.storage.local.get(AUTO_SYNC_META_KEY);
+  const meta = stored[AUTO_SYNC_META_KEY] || {};
+  return {
+    lastAutoSyncAt: Number(meta.lastAutoSyncAt) || 0,
+    lastDigest: typeof meta.lastDigest === "string" ? meta.lastDigest : "",
+    lastApiUrl: typeof meta.lastApiUrl === "string" ? meta.lastApiUrl : "",
+  };
+}
+
+export async function writeAutoSyncMeta(next) {
+  await chrome.storage.local.set({ [AUTO_SYNC_META_KEY]: next });
 }

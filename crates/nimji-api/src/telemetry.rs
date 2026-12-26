@@ -9,6 +9,7 @@ use tokio::sync::RwLock;
 
 const MAX_LATENCY_SAMPLES: usize = 512;
 const MAX_EVENTS: usize = 120;
+const MAX_TRACKED_ENDPOINTS: usize = 64;
 const TIMELINE_SLOTS: usize = 60;
 const RPM_WINDOW_MS: u64 = 60_000;
 
@@ -271,7 +272,7 @@ impl TelemetryStore {
     ) {
         let now = now_ms();
         let minute = now / 60_000;
-        let norm_path = normalize_route_path(path);
+        let norm_path = normalize_route_path(path, status);
         let key = format!("{method} {norm_path}");
         let is_err = status >= 400;
         let is_server_err = status >= 500;
@@ -300,16 +301,27 @@ impl TelemetryStore {
             guard.latencies_ms.pop_front();
         }
 
-        let entry = guard.endpoints.entry(key).or_insert_with(|| EndpointAccum {
-            method: method.to_string(),
-            path: norm_path.clone(),
-            hits: 0,
-            ok_count: 0,
-            err_count: 0,
-            total_latency_ms: 0.0,
-            last_status: status,
-            last_seen_ms: now,
-        });
+        let (ep_key, ep_path) = if !guard.endpoints.contains_key(&key)
+            && guard.endpoints.len() >= MAX_TRACKED_ENDPOINTS
+        {
+            (format!("{method} /*"), "/*".to_string())
+        } else {
+            (key, norm_path.clone())
+        };
+
+        let entry = guard
+            .endpoints
+            .entry(ep_key)
+            .or_insert_with(|| EndpointAccum {
+                method: method.to_string(),
+                path: ep_path,
+                hits: 0,
+                ok_count: 0,
+                err_count: 0,
+                total_latency_ms: 0.0,
+                last_status: status,
+                last_seen_ms: now,
+            });
         entry.hits += 1;
         if is_err {
             entry.err_count += 1;
@@ -1049,8 +1061,17 @@ fn compute_uptime_pct(bars: &[TimelineBar]) -> f64 {
     round2((healthy as f64 / active.len() as f64) * 100.0)
 }
 
-fn normalize_route_path(path: &str) -> String {
-    if path.starts_with("/api/v1/sessions/") {
+fn normalize_route_path(path: &str, status: u16) -> String {
+    if let Some(rest) = path.strip_prefix("/api/v1/sessions/") {
+        if rest.ends_with("/undo") {
+            return "/api/v1/sessions/{id}/undo".to_string();
+        }
+        if rest.ends_with("/redo") {
+            return "/api/v1/sessions/{id}/redo".to_string();
+        }
+        if rest.ends_with("/rewind") {
+            return "/api/v1/sessions/{id}/rewind".to_string();
+        }
         return "/api/v1/sessions/{id}".to_string();
     }
     if path.starts_with("/images/generated/") {
@@ -1058,6 +1079,9 @@ fn normalize_route_path(path: &str) -> String {
     }
     if path.starts_with("/images/searched/") {
         return "/images/searched/{file}".to_string();
+    }
+    if status == 404 && !matches!(path, "/" | "/chat" | "/health" | "/telemetry") {
+        return "/* (404)".to_string();
     }
     path.to_string()
 }

@@ -115,6 +115,7 @@ pub struct RequestContext {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuntimeOptions {
     pub stream_header_timeout_ms: u64,
+    pub stream_first_token_timeout_ms: u64,
     pub stream_idle_timeout_ms: u64,
     pub stream_max_duration_ms: u64,
     pub image_stream_idle_timeout_ms: u64,

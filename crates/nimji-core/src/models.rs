@@ -281,8 +281,9 @@ pub fn parse_user_status_models(raw: &str, rpc_id: &str) -> Result<ModelCatalog>
                 .unwrap_or_default();
 
             let is_new_flag = e.get(10).and_then(Value::as_bool).unwrap_or(false);
-            let badge = non_empty_str(e.get(9))
-                .or_else(|| non_empty_str(e.get(11)))
+            // Note: `e[9]` carries Gemini's internal tag (e.g. "Helium4p0"), whereas `e[11]` (`Gya`)
+            // and `e[10]` (`is_new_flag`) carry the actual UI badge (e.g. "New").
+            let badge = non_empty_str(e.get(11))
                 .or_else(|| matched_core.and_then(|c| c.badge.clone()))
                 .or_else(|| is_new_flag.then(|| "New".to_string()));
 
